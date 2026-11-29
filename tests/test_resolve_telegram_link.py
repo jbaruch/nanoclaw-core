@@ -72,7 +72,9 @@ def test_link_matches_the_card(lookup, ref, path, topic, preview, button):
     )
 
 
-@pytest.mark.parametrize("ref", ["3", "missing", "bot-without-id", "4", "owner-answer:foreign", "owner-answer:conflict"])
+@pytest.mark.parametrize(
+    "ref", ["3", "missing", "bot-without-id", "4", "owner-answer:foreign", "owner-answer:conflict"]
+)
 def test_unverified_reference_does_not_produce_a_link(lookup, ref):
     code, result = lookup(ref)
     assert code == 1

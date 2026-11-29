@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -62,9 +63,11 @@ def main() -> int:
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             result = resolve(conn, chat, args.message_id)
     except (OSError, sqlite3.Error):
+        print("Check that NANOCLAW_DB points to the mounted message store.", file=sys.stderr)
         print(json.dumps({"error": "Cannot read the host message store."}))
         return 1
     except ValueError as error:
+        print(f"{error} Look up the original message in this Telegram chat.", file=sys.stderr)
         print(json.dumps({"error": str(error)}))
         return 1
     print(json.dumps(result, ensure_ascii=False))

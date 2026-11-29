@@ -45,6 +45,8 @@ def lookup(tmp_path, monkeypatch):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), ref], check=False, capture_output=True, text=True
         )
+        if result.returncode == 1:
+            assert result.stderr.strip()
         return result.returncode, json.loads(result.stdout)
 
     return run

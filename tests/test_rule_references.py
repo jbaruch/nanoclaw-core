@@ -82,5 +82,5 @@ def test_context_recovery_routes_helper_contract_to_skill():
 
 def test_history_search_has_no_mandatory_reference_prerequisite():
     skill = (ROOT / "skills/query-history/SKILL.md").read_text()
-    before_query = skill.split("## Step 1 — Run the query\n", 1)[1].split("```bash", 1)[0]
+    before_query = skill.split("## Step 1 — Search message history\n", 1)[1].split("```bash", 1)[0]
     assert before_query.strip() == "Run the helper with at least one filter set:"

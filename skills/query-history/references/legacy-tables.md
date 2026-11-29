@@ -35,3 +35,6 @@ the registration check reports unavailable and stops rather than guessing a
 mode. Check the host DB mount/path and ask the host runtime owner to restore
 the required schema; readers do not repair it. A successful query with no
 matching rows is distinct from a query failure.
+
+
+The Telegram link resolver reads `messages.id`, `chat_jid`, `content`, `telegram_message_id`, `thread_id`, and `reply_to_message_id`. The host owns these fields. The resolver reads only rows in `NANOCLAW_CHAT_JID` and follows a button reply only to a platform ID in that same chat. No username is inferred from the display name.

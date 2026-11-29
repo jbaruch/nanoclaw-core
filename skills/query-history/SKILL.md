@@ -28,3 +28,6 @@ references/context-recovery.md
 ```
 
 Finish here.
+
+
+For a Telegram supergroup message or card link, run `python3 /home/node/.claude/skills/tessl__query-history/scripts/resolve-telegram-link.py <message-id>`. Pass a Telegram ID, an internal bot ID, or the internal button-answer ID. Verify the preview before linking the card. A button answer resolves to the original card. The lookup is read-only and scoped to the current chat. It uses the numeric Telegram supergroup link because the host store does not carry public group usernames. See [host table contract](references/legacy-tables.md).

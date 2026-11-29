@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.172 — 2026-11-29
+
+- fix(history): resolve Telegram card links in the current chat (#146)
+
 ## 0.1.171 — 2026-11-25
 
 - fix(policy): delegate partial judgments for clipped Sent intake (#145)

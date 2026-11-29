@@ -18,19 +18,20 @@ def resolve(conn: sqlite3.Connection, chat: str, reference: str) -> dict:
     if group is None:
         raise ValueError("Use this lookup in the current Telegram supergroup.")
     matches = conn.execute(
-        """SELECT id, telegram_message_id, reply_to_message_id, thread_id,
-                  substr(content, 1, 160)
+        """SELECT DISTINCT id LIKE 'owner-answer:%', telegram_message_id,
+                  CASE WHEN id LIKE 'owner-answer:%' THEN reply_to_message_id END,
+                  thread_id, substr(content, 1, 160)
              FROM messages WHERE chat_jid = ? AND (id = ? OR telegram_message_id = ?)
             LIMIT 2""",
         (chat, reference, reference),
     ).fetchall()
     if len(matches) != 1:
         raise ValueError("The reference does not identify one message in the current chat.")
-    row_id, platform_id, reply_to, thread, preview = matches[0]
-    button = row_id.startswith("owner-answer:")
+    is_answer, platform_id, reply_to, thread, preview = matches[0]
+    button = bool(is_answer)
     if button:
         card = conn.execute(
-            """SELECT telegram_message_id, thread_id, substr(content, 1, 160)
+            """SELECT DISTINCT telegram_message_id, thread_id, substr(content, 1, 160)
                  FROM messages WHERE chat_jid = ? AND telegram_message_id = ? LIMIT 2""",
             (chat, reply_to),
         ).fetchall()

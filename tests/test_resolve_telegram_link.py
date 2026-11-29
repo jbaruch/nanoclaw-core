@@ -29,6 +29,11 @@ def lookup(tmp_path, monkeypatch):
                 (CHAT, "1", "1", None, None, "General"),
                 (CHAT, "bot-card", "2", None, "17", "Review card"),
                 (CHAT, "owner-answer:button", None, "2", None, "clicked"),
+                (CHAT, "2", "2", None, "17", "Review card"),
+                (CHAT, "owner-answer:foreign", None, "3", None, "clicked"),
+                (CHAT, "4", "4", None, None, "A"),
+                (CHAT, "bot-conflict", "4", None, None, "B"),
+                (CHAT, "owner-answer:conflict", None, "4", None, "clicked"),
                 ("tg:-1009876", "3", "3", None, "17", "Other chat"),
                 (CHAT, "bot-without-id", None, None, None, "No ID"),
             ],
@@ -67,7 +72,7 @@ def test_link_matches_the_card(lookup, ref, path, topic, preview, button):
     )
 
 
-@pytest.mark.parametrize("ref", ["3", "missing", "bot-without-id"])
+@pytest.mark.parametrize("ref", ["3", "missing", "bot-without-id", "4", "owner-answer:foreign", "owner-answer:conflict"])
 def test_unverified_reference_does_not_produce_a_link(lookup, ref):
     code, result = lookup(ref)
     assert code == 1

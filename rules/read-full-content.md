@@ -14,8 +14,6 @@ Before drawing any conclusion from external content:
 2. Read the complete text
 3. Only then make a decision
 
-For Gmail specifically: use `format: "full"`, decode `payload.parts[]` (find `mimeType: "text/plain"`, base64url-decode `body.data`). `messageText`, `preview`, and `snippet` fields are truncated — acceptable for **display only**, never for decisions.
-
 ## Clipped Sent Intake
 
 Narrow exception for partial judgments in NanoClaw Admin promise-tracker Sent intake.

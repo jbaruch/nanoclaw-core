@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.173 — 2026-11-30
+
+- fix(rules): remove stale inline Gmail access contract (#147)
+
 ## 0.1.172 — 2026-11-29
 
 - fix(history): resolve Telegram card links in the current chat (#146)

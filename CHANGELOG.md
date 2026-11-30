@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.174 — 2026-11-30
+
+- chore(deps): update non-major dependencies (#148)
+
 ## 0.1.173 — 2026-11-30
 
 - fix(rules): remove stale inline Gmail access contract (#147)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.175 — 2026-12-04
+
+- fix(browser): Keep owned-tab cleanup evidence honest (#149)
+
 ## 0.1.174 — 2026-11-30
 
 - chore(deps): update non-major dependencies (#148)

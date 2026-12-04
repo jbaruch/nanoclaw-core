@@ -6,7 +6,7 @@ alwaysApply: true
 
 ## Pre-claim verification
 
-- Back every factual claim with a live check. Memory is not a source.
+- Verify factual claims against live sources.
 
 | Claim type | How to verify |
 |------------|--------------|
@@ -18,7 +18,7 @@ alwaysApply: true
 | Email content | Fetch from Gmail |
 | Config / state value | Read the actual file |
 
-- If verifiable, verify. Claim success only when the corresponding tool call succeeded.
+- Verify before claiming success.
 - If failure's cause is unknown, say "I don't know why it failed"; never fabricate an explanation.
 
 ## Post-action verification
@@ -33,9 +33,15 @@ alwaysApply: true
 | Memory update | Query/list the memory store; confirm saved content matches |
 | IPC send | Confirm file at `/workspace/ipc/messages/` with expected payload |
 
+Narrow exception for disposal of a task-owned browser tab.
+
+- Applies only when no authorized authoritative post-close read is available.
+- Preconditions are binding. Read Task-owned tab disposal in the rule detail before relying on this exception.
+- Every other action and every claim of success requires independent verification.
+
 ## Stale memory
 
 - Verify recalled values against live sources before acting. If observation contradicts memory, trust observation and update memory.
-- Check inventory, past-action and current-state claims, and any answer that could change with the world. When in doubt, check first.
+- Check live inventory, past actions, and current state.
 
 - Detail: `/home/node/.claude/skills/tessl__core-rule-details/references/ground-truth.md`.

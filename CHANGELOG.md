@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.178 — 2026-12-06
+
+- docs: define authoritative browser close receipts (#155)
+
 ## 0.1.177 — 2026-12-06
 
 - Add the Core ACR producer manifest alongside Tessl (#150)

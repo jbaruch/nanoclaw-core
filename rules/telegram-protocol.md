@@ -24,4 +24,4 @@ alwaysApply: true
 - `no-markdown-in-send-message` PreToolUse hook rewrites `**bold**`→`<b>`, `[label](url)`→`<a href>`, backtick code→`<code>`, `- ` / `* ` bullets→`•`. Use raw `<i>`, `<u>`, `<s>`, `<pre>` with optional `<code class="language-python">` using actual language, `<blockquote>`, `<tg-spoiler>`.
 - In user data escape only `<`, `>`, `&` as `&lt;`, `&gt;`, `&amp;`. Leave quotes/apostrophes raw; never use `&quot;` / `&apos;`.
 
-- Detail: `.tessl/plugins/jbaruch/nanoclaw-core/skills/core-rule-details/references/telegram-protocol.md`.
+- Detail: `skills/core-rule-details/references/telegram-protocol.md`.

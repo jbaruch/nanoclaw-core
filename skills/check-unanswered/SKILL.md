@@ -10,6 +10,8 @@ script: "scripts/check-unanswered.py"
 
 Process steps in order. Do not skip ahead.
 
+For helper lookup, use the [installed skill root contract](references/installed-skill-root.md).
+
 ## Step 1 — Read the precheck result
 
 The candidate message text, plus the capped window of messages after it, goes to the Jev classifier at api.typesafe.ai to decide whether the message went unanswered.
@@ -18,7 +20,7 @@ For a cadence wake, use the supplied precheck data; do not run the script again.
 For an explicit check, run:
 
 ```bash
-python3 .tessl/plugins/jbaruch/nanoclaw-core/skills/check-unanswered/scripts/check-unanswered.py
+python3 "${CLAUDE_SKILL_DIR}/scripts/check-unanswered.py"
 ```
 
 The script uses the host's current `NANOCLAW_CHAT_JID` and native read-only

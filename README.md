@@ -19,13 +19,10 @@ tessl install jbaruch/nanoclaw-core
 
 ### Resolving installed skill paths
 
-Run helper commands from the consumer project root, not a nested shell directory.
-The NanoClaw agent runner starts there at `/workspace/group` and mounts the
-Tessl workspace at `/workspace/group/.tessl`. For Tessl, the literal
-`.tessl/plugins/jbaruch/nanoclaw-core/skills/…` paths therefore resolve from
-that root. ACR rewrites those same package-qualified paths when it realizes
-the rule or skill. Use the instructions from the realized rule or skill for
-your adapter, not the unrendered package source.
+Load the installed skill through Claude’s Skill tool. Its command steps use
+the resolved skill directory, so the script path is independent of the
+consumer checkout and shell working directory. See the [installed skill
+root contract](skills/current-tz/references/installed-skill-root.md).
 
 ## Rules
 

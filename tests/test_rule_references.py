@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -33,21 +34,36 @@ def test_rule_details_are_shipped_and_linked(rule, owner):
     skill = (ROOT / f"skills/{owner}/SKILL.md").read_text()
     assert f"references/{rule}.md" in skill
     rule_text = (ROOT / f"rules/{rule}.md").read_text()
-    installed = f".tessl/plugins/jbaruch/nanoclaw-core/skills/{owner}/references/{rule}.md"
-    assert installed in rule_text
+    assert reference.relative_to(ROOT).as_posix() in rule_text
 
 
-def test_installed_skill_operands_exist_in_package():
-    prefix = ".tessl/plugins/jbaruch/nanoclaw-core/"
-    files = [*ROOT.glob("rules/*.md"), *ROOT.glob("skills/*/SKILL.md")]
-    operands = {
-        operand
-        for file in files
-        for operand in re.findall(re.escape(prefix) + r"(skills/[\w./-]+)", file.read_text())
-    }
-    assert operands
-    for operand in operands:
-        assert (ROOT / operand.rstrip(".")).is_file(), operand
+@pytest.mark.parametrize(
+    "name, scripts",
+    [
+        ("check-unanswered", {"check-unanswered.py"}),
+        ("current-tz", {"read-current-tz.py"}),
+        ("now-vs-deadline", {"now-vs-deadline.py"}),
+        ("query-history", {"query-message-history.py", "resolve-telegram-link.py"}),
+    ],
+)
+def test_skill_commands_use_only_the_loaded_skill_root(name, scripts):
+    skill_dir = ROOT / "skills" / name
+    skill = (skill_dir / "SKILL.md").read_text()
+    contract = "references/installed-skill-root.md"
+    assert f"]({contract})" in skill
+    assert "${CLAUDE_SKILL_DIR}" in (skill_dir / contract).read_text()
+    commands = re.findall(r"^python3 .+$", skill, re.MULTILINE)
+    assert len(commands) == len(scripts)
+    operands = {shlex.split(command)[1] for command in commands}
+    assert operands == {f"${{CLAUDE_SKILL_DIR}}/scripts/{script}" for script in scripts}
+    for script in scripts:
+        assert (skill_dir / "scripts" / script).is_file()
+
+
+def test_authored_paths_do_not_depend_on_tessl_layout():
+    files = [ROOT / "README.md", *ROOT.glob("rules/*.md"), *ROOT.glob("skills/*/SKILL.md")]
+    for file in files:
+        assert ".tessl/plugins/" not in file.read_text(), file
 
 
 def test_size_trim_preserves_reaction_upgrade_restriction():

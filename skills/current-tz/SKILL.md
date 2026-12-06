@@ -9,10 +9,12 @@ Process steps in order. Do not skip ahead.
 
 This skill is the single shared reader for the operator's current zone.
 
+For helper lookup, use the [installed skill root contract](references/installed-skill-root.md).
+
 ## Step 1 — Read the operator's current zone
 
 ```bash
-python3 .tessl/plugins/jbaruch/nanoclaw-core/skills/current-tz/scripts/read-current-tz.py
+python3 "${CLAUDE_SKILL_DIR}/scripts/read-current-tz.py"
 ```
 
 Stdout follows the Scoped current-zone script contract in `rules/temporal-awareness.md`; `local_now` is ISO-8601 with offset, `local_date` is `YYYY-MM-DD` and the diagnostic is on stderr.

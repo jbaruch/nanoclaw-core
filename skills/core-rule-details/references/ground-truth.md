@@ -10,14 +10,25 @@ matches the intent.
 
 ## Task-owned tab disposal
 
-1. Verify the exact recorded target belongs to the current task. Do not
-   close shared tabs or tabs needed for a handoff.
-2. Use an existing authorized authoritative post-close read when available.
-   In agent-browser 0.39.2, a normal close response and omission from a
-   session-local or filtered list are not proof of closure.
-3. With no authoritative read, attempt exact-ID disposal once. Keep the
-   outcome unverified in internal diagnostics. Report it if it needs the
-   owner's attention or they asked about cleanup. Do not retry the completed
-   source task over unresolved cleanup.
+1. Before closing, verify that the exact recorded target belongs to the current
+   task in the same pinned session. Leave shared or uncertain targets and tabs
+   needed for handoff untouched. A recorded initial blank must still be
+   `about:blank`.
+2. Close that exact target once. Verify closure with an existing authorized
+   authoritative post-close read or a successful native JSON close result with
+   `closed: true` and a `closeReceipt` containing numeric `version: 1`,
+   `kind: "browser-wide-target-absence"`, and a `targetId` that exactly matches
+   both the requested target ID and the result's `targetId`. The producer emits
+   this receipt only after an affirmative close acknowledgement and a
+   well-formed browser-wide inventory from the same connection shows the exact
+   target is absent. The receipt proves absence, not ownership.
+3. A legacy acknowledgement, including bare `closed: true`, or omission from
+   a session-local or filtered list is not proof. A missing, malformed,
+   unsupported, or mismatched receipt is not proof either. If no authoritative
+   read establishes absence and there is no qualifying receipt, record the
+   exact target ID and a safe reason internally as unverified. Report it if the
+   owner needs to act or asked about cleanup. Do not repeat the close or rerun
+   the source task to verify cleanup. Cleanup does not change source coverage,
+   cursor advancement, or settlement.
 
 Verify every other action and any claimed outcome independently.

@@ -1,14 +1,28 @@
 # jbaruch/nanoclaw-core
 
-[![tessl](https://img.shields.io/endpoint?url=https%3A%2F%2Fapi.tessl.io%2Fv1%2Fbadges%2Fjbaruch%2Fnanoclaw-core)](https://tessl.io/registry/jbaruch/nanoclaw-core)
-
 Core behavioral rules and skills for NanoClaw personal assistant agents. Always-on rules for communication, verification, memory, and formatting.
 
 ## Installation
 
+After the first compatible ACR release is published, install it from a project
+configured for ACR:
+
+```sh
+acr install github:jbaruch/nanoclaw-core
 ```
+
+Until then, or for a legacy Tessl-based deployment:
+
+```sh
 tessl install jbaruch/nanoclaw-core
 ```
+
+### Resolving installed skill paths
+
+Load the installed skill and use the absolute location of its active
+`SKILL.md` to resolve co-shipped helpers. Commands do not depend on an
+adapter-specific variable or the shell working directory. See the
+[installed skill root contract](skills/current-tz/references/installed-skill-root.md).
 
 ## Rules
 

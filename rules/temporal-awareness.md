@@ -12,10 +12,10 @@ alwaysApply: true
 
 ## Scoped current-zone script contract
 
-- Use `jbaruch/nanoclaw-core`'s regular target `/home/node/.claude/skills/tessl__current-tz/scripts/read-current-tz.py`; never container clock, handwritten SQL, copied reader or caller-selected path.
+- Use `jbaruch/nanoclaw-core`'s regular target `skills/current-tz/scripts/read-current-tz.py`; never container clock, handwritten SQL, copied reader or caller-selected path.
 - Production: no arguments/input; no `--now` clock substitution.
 - JSON stdout: `available,tz,local_now,local_date`. Usable: `true`, valid IANA zone and local instant/date. Unavailable: `false`, null projection fields. Failed reads grant no zone. Docstring owns exits/diagnostics. Consumers retain unavailable/error handling required by their own workflow.
-- Detail: `/home/node/.claude/skills/tessl__current-tz/references/temporal-awareness.md`.
+- Detail: `skills/current-tz/references/temporal-awareness.md`.
 - No timezone-write, scheduling, model, owner or delivery authority; no exception to later checks.
 
 ## Runtime owner

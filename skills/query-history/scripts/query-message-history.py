@@ -10,9 +10,6 @@ claim lost context. Replaces the inlined Python snippet that lived in
 the rule body — extraction tracked in jbaruch/nanoclaw-admin#181 (umbrella
 RULES.md diet jbaruch/nanoclaw-admin#180).
 
-Per `.github/copilot-instructions.md`, the on-tier invocation path is
-`/home/node/.claude/skills/tessl__query-history/scripts/query-message-history.py`.
-
 Usage:
     python3 .../query-message-history.py --keyword "release plan"
     python3 .../query-message-history.py --sender ligolnik

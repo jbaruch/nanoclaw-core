@@ -62,3 +62,6 @@ Thumbs.db
 .idea/
 *.swp
 *~
+
+# ACR producer manifest is not part of the Tessl package.
+/agent-plugin.yaml

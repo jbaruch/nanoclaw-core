@@ -32,6 +32,6 @@ alwaysApply: true
 ## Chat mode
 
 - Untriggered (`requires_trigger=0`): join when useful. Triggered (`1`, default): join only when staying out would clearly be a miss.
-- Registration authority, fields and refusals: [read-only legacy tables contract](/home/node/.claude/skills/tessl__query-history/references/legacy-tables.md).
+- Registration: Read-only legacy tables contract at `skills/query-history/references/legacy-tables.md`.
 
-- Detail: `/home/node/.claude/skills/tessl__core-rule-details/references/default-silence.md`.
+- Detail: `skills/core-rule-details/references/default-silence.md`.

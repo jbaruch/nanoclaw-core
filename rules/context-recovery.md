@@ -18,4 +18,4 @@ alwaysApply: true
 
 ## Detail
 
-- Schema and incident context: `/home/node/.claude/skills/tessl__query-history/references/context-recovery.md`.
+- Schema and incident context: `skills/query-history/references/context-recovery.md`.

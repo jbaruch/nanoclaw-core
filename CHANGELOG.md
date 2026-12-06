@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.179 — 2026-12-06
+
+- Apply stable Telegram linking to user-facing status updates (#156)
+
 ## 0.1.178 — 2026-12-06
 
 - docs: define authoritative browser close receipts (#155)

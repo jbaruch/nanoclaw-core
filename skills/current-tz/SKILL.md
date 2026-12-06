@@ -14,7 +14,8 @@ For helper lookup, use the [installed skill root contract](references/installed-
 ## Step 1 — Read the operator's current zone
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/read-current-tz.py"
+skill_file="/absolute/path/to/loaded/SKILL.md"
+python3 "${skill_file%/*}/scripts/read-current-tz.py"
 ```
 
 Stdout follows the Scoped current-zone script contract in `rules/temporal-awareness.md`; `local_now` is ISO-8601 with offset, `local_date` is `YYYY-MM-DD` and the diagnostic is on stderr.

@@ -20,7 +20,8 @@ For a cadence wake, use the supplied precheck data; do not run the script again.
 For an explicit check, run:
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/check-unanswered.py"
+skill_file="/absolute/path/to/loaded/SKILL.md"
+python3 "${skill_file%/*}/scripts/check-unanswered.py"
 ```
 
 The script uses the host's current `NANOCLAW_CHAT_JID` and native read-only

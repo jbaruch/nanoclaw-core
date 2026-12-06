@@ -19,10 +19,10 @@ tessl install jbaruch/nanoclaw-core
 
 ### Resolving installed skill paths
 
-Load the installed skill through Claude’s Skill tool. Its command steps use
-the resolved skill directory, so the script path is independent of the
-consumer checkout and shell working directory. See the [installed skill
-root contract](skills/current-tz/references/installed-skill-root.md).
+Load the installed skill and use the absolute location of its active
+`SKILL.md` to resolve co-shipped helpers. Commands do not depend on an
+adapter-specific variable or the shell working directory. See the
+[installed skill root contract](skills/current-tz/references/installed-skill-root.md).
 
 ## Rules
 

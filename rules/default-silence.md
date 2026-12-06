@@ -32,6 +32,6 @@ alwaysApply: true
 ## Chat mode
 
 - Untriggered (`requires_trigger=0`): join when useful. Triggered (`1`, default): join only when staying out would clearly be a miss.
-- Registration: [read-only legacy tables contract](../skills/query-history/references/legacy-tables.md).
+- Registration: Read-only legacy tables contract at `skills/query-history/references/legacy-tables.md`.
 
 - Detail: `skills/core-rule-details/references/default-silence.md`.

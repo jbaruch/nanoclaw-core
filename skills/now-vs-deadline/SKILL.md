@@ -16,7 +16,8 @@ For helper lookup, use the [installed skill root contract](references/installed-
 Do the offset conversion first (e.g. `11:00 EDT` -> `2026-06-12T15:00:00Z`, or pass `2026-06-12T11:00:00-04:00`). The deadline **must** carry a timezone offset (`Z` or `+HH:MM`); a naive value is rejected at exit 2.
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/now-vs-deadline.py" --deadline "2026-06-12T15:00:00Z"
+skill_file="/absolute/path/to/loaded/SKILL.md"
+python3 "${skill_file%/*}/scripts/now-vs-deadline.py" --deadline "2026-06-12T15:00:00Z"
 ```
 
 The comparison is **location-agnostic** — it compares instants only; the result is independent of the offset you used. No physical location or `current_tz` lookup happens here. Mapping relative phrasings (`today`/`now`/`сейчас`/`here`) into a local frame stays in the trusted plugin. Proceed immediately to Step 2.

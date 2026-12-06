@@ -1,8 +1,11 @@
 """Startup budget and skill-owned reference links for core issue #129."""
 
 import json
+import os
 import re
 import shlex
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -37,27 +40,76 @@ def test_rule_details_are_shipped_and_linked(rule, owner):
     assert reference.relative_to(ROOT).as_posix() in rule_text
 
 
+SKILL_SCRIPTS = [
+    ("check-unanswered", {"check-unanswered.py"}),
+    ("current-tz", {"read-current-tz.py"}),
+    ("now-vs-deadline", {"now-vs-deadline.py"}),
+    ("query-history", {"query-message-history.py", "resolve-telegram-link.py"}),
+]
+
+
+def assert_skill_commands_run(skill_file, scripts, cwd):
+    skill = skill_file.read_text()
+    assert "](references/installed-skill-root.md)" in skill
+    blocks = re.findall(r"```bash\n(skill_file=.*\npython3 .+)\n```", skill)
+    assert len(blocks) == len(scripts)
+    discovered = set()
+    for block in blocks:
+        assignment, command = block.splitlines()
+        assert assignment == 'skill_file="/absolute/path/to/loaded/SKILL.md"'
+        _, operand, *_ = shlex.split(command)
+        script = Path(operand).name
+        discovered.add(script)
+        # Supply the loaded path and use a help/guard path that needs no live services.
+        invocation = f"skill_file={shlex.quote(str(skill_file))}\n"
+        invocation += " ".join(command.split(maxsplit=2)[:2])
+        env = os.environ.copy()
+        env.pop("NANOCLAW_CHAT_JID", None)
+        if script != "check-unanswered.py":
+            invocation += " --help"
+        result = subprocess.run(
+            ["bash", "-c", invocation],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if script == "check-unanswered.py":
+            assert result.returncode == 1, result.stderr
+            assert json.loads(result.stdout)["wake_agent"] is False
+        else:
+            assert result.returncode == 0, result.stderr
+            assert "usage:" in result.stdout.lower()
+    assert discovered == scripts
+
+
+@pytest.mark.parametrize("name,scripts", SKILL_SCRIPTS)
 @pytest.mark.parametrize(
-    "name, scripts",
+    "layout",
     [
-        ("check-unanswered", {"check-unanswered.py"}),
-        ("current-tz", {"read-current-tz.py"}),
-        ("now-vs-deadline", {"now-vs-deadline.py"}),
-        ("query-history", {"query-message-history.py", "resolve-telegram-link.py"}),
+        ".claude/skills/acr__jbaruch__nanoclaw-core__{name}",
+        ".codex/skills/acr__jbaruch__nanoclaw-core__{name}",
+        ".claude/skills/tessl__{name}",
     ],
 )
-def test_skill_commands_use_only_the_loaded_skill_root(name, scripts):
-    skill_dir = ROOT / "skills" / name
-    skill = (skill_dir / "SKILL.md").read_text()
-    contract = "references/installed-skill-root.md"
-    assert f"]({contract})" in skill
-    assert "${CLAUDE_SKILL_DIR}" in (skill_dir / contract).read_text()
-    commands = re.findall(r"^python3 .+$", skill, re.MULTILINE)
-    assert len(commands) == len(scripts)
-    operands = {shlex.split(command)[1] for command in commands}
-    assert operands == {f"${{CLAUDE_SKILL_DIR}}/scripts/{script}" for script in scripts}
-    for script in scripts:
-        assert (skill_dir / "scripts" / script).is_file()
+def test_skill_commands_use_the_loaded_skill_path(name, scripts, layout, tmp_path):
+    skill_dir = tmp_path / "installed project" / layout.format(name=name)
+    if skill_dir.name.startswith("tessl__"):
+        package_dir = skill_dir.parents[2] / ".tessl/plugins/jbaruch/nanoclaw-core/skills"
+        shutil.copytree(ROOT / "skills" / name, package_dir / name)
+        skill_dir.parent.mkdir(parents=True)
+        skill_dir.symlink_to(package_dir / name, target_is_directory=True)
+    else:
+        shutil.copytree(ROOT / "skills" / name, skill_dir)
+    assert_skill_commands_run(skill_dir / "SKILL.md", scripts, tmp_path)
+
+
+def test_legacy_tables_rule_pointer_is_repo_relative():
+    target = "skills/query-history/references/legacy-tables.md"
+    rule = (ROOT / "rules/default-silence.md").read_text()
+    assert f"`{target}`" in rule
+    assert (ROOT / target).is_file()
 
 
 def test_authored_paths_do_not_depend_on_tessl_layout():

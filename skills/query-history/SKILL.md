@@ -14,7 +14,8 @@ For helper lookup, use the [installed skill root contract](references/installed-
 Run the helper with at least one filter set:
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/query-message-history.py" --keyword "<text>"
+skill_file="/absolute/path/to/loaded/SKILL.md"
+python3 "${skill_file%/*}/scripts/query-message-history.py" --keyword "<text>"
 ```
 
 Provide at least one of `--keyword <text>` (matches `content`) or `--sender <name>` (matches `sender_name`); both can be combined and AND together. `--limit N` defaults to 20 and is capped at 50 rows per `rules/query-size-limits.md` — the script rejects higher values at exit 2. `--offset N` (default 0, negative rejected at exit 2) pages past earlier batches when a result set exceeds the row cap. Chat scope comes from the `NANOCLAW_CHAT_JID` env var, set automatically inside every container; no chat selection happens at the call site. The script wraps `LIKE` matches with explicit escape, so user-supplied `%` / `_` / `\` characters match literally. The DB is opened read-only via `file:…?mode=ro`, so a missing or mistyped `NANOCLAW_DB` fails at connect time rather than silently creating a bogus empty database.
@@ -33,7 +34,8 @@ Finish here.
 ## Step 2 — Resolve a Telegram link
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/scripts/resolve-telegram-link.py" "<message-id>"
+skill_file="/absolute/path/to/loaded/SKILL.md"
+python3 "${skill_file%/*}/scripts/resolve-telegram-link.py" "<message-id>"
 ```
 
 Pass the Telegram, internal bot, or internal button-answer ID. The lookup reads only the current chat and does not change the store or Telegram. Exit 0 prints one JSON line with `{url, chat_jid, topic, preview, linked_button_card}`. A button answer links its original card. Verify the preview before using the link. Never infer a public username. Exit 1 prints `{error}` to stdout and recovery guidance to stderr. Exit 2 prints usage to stderr only. Do not link anything on failure.

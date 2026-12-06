@@ -22,7 +22,7 @@ def test_named_provider_contract_and_helper_reference_are_co_shipped():
         assert path.is_file() and not path.is_symlink()
         assert path.resolve().is_relative_to(ROOT)
     assert HELPER in paths[0].read_text()
-    assert '"${CLAUDE_SKILL_DIR}/scripts/read-current-tz.py"' in paths[1].read_text()
+    assert "scripts/read-current-tz.py" in paths[1].read_text()
 
 
 def test_declared_reader_emits_real_json_without_changing_the_fixture_store(

@@ -1,9 +1,12 @@
 # Installed Skill Root
 
-Use the directory Claude resolves for this loaded skill via
-`${CLAUDE_SKILL_DIR}`, whether Tessl or ACR installed it. This is a
-Claude skill substitution, not a shell environment variable. The
-command steps address only co-shipped files under that directory.
-If the skill was read as raw Markdown, load it through the Skill
-tool before running its commands. Do not guess a directory from the
-shell working directory or substitute another skill’s files.
+Use the absolute path of the active skill's `SKILL.md` from the harness's
+skill metadata or from the file you opened to load this skill. In each
+command, replace `/absolute/path/to/loaded/SKILL.md` with that path, quoted
+for the shell. The command removes the filename and opens the co-shipped
+helper in the adjacent `scripts/` directory.
+
+If the loaded file's path is unknown, get it from the active skill entry
+and open that file before running the helper. If you cannot identify it,
+stop. Do not guess from the working directory, assume an adapter-specific
+install location, or substitute a different copy of the skill.

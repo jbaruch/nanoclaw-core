@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.177 — 2026-12-06
+
+- Add the Core ACR producer manifest alongside Tessl (#150)
+- Fix packaged check-unanswered references (#153)
+
 ## 0.1.176 — 2026-12-06
 
 - Cover forum General links and button answers (#152)

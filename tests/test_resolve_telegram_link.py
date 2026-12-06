@@ -1,6 +1,7 @@
 """Telegram links never resolve across chats or guess a missing platform ID."""
 
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -27,6 +28,7 @@ def lookup(tmp_path, monkeypatch):
             "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
             [
                 (CHAT, "1", "1", None, None, "General"),
+                (CHAT, "5", "5", None, "1", "Forum General"),
                 (CHAT, "bot-card", "2", None, "17", "Review card"),
                 (CHAT, "owner-answer:button", None, "2", None, "clicked"),
                 (CHAT, "2", "2", None, "17", "Review card"),
@@ -56,6 +58,7 @@ def lookup(tmp_path, monkeypatch):
     ("ref", "path", "topic", "preview", "button"),
     [
         ("1", "1", None, "General", False),
+        ("5", "5", "1", "Forum General", False),
         ("2", "17/2", "17", "Review card", False),
         ("bot-card", "17/2", "17", "Review card", False),
         ("owner-answer:button", "17/2", "17", "Review card", True),
@@ -72,6 +75,21 @@ def test_link_matches_the_card(lookup, ref, path, topic, preview, button):
             "linked_button_card": button,
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("username", "prefix"),
+    [("PublicForum", "PublicForum"), (None, "c/1234567890"), ("x/unsafe", "c/1234567890")],
+)
+@pytest.mark.parametrize(("ref", "suffix"), [("5", "5"), ("owner-answer:button", "17/2")])
+def test_link_uses_only_the_current_chats_verified_username(lookup, username, prefix, ref, suffix):
+    with sqlite3.connect(os.environ["NANOCLAW_DB"]) as conn:
+        conn.execute("CREATE TABLE chats (jid TEXT PRIMARY KEY, username TEXT)")
+        conn.execute("INSERT INTO chats VALUES (?, ?)", (CHAT, username))
+        conn.execute("INSERT INTO chats VALUES (?, ?)", ("tg:-1009876", "OtherGroup"))
+    status, result = lookup(ref)
+    assert status == 0
+    assert result["url"] == f"https://t.me/{prefix}/{suffix}"
 
 
 @pytest.mark.parametrize(

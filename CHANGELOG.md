@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.176 — 2026-12-06
+
+- Cover forum General links and button answers (#152)
+
 ## 0.1.175 — 2026-12-04
 
 - fix(browser): Keep owned-tab cleanup evidence honest (#149)

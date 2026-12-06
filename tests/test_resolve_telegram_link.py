@@ -15,7 +15,7 @@ CHAT = "tg:-1001234567890"
 
 
 @pytest.fixture
-def lookup(tmp_path, monkeypatch):
+def history_db(tmp_path):
     db = tmp_path / "history.sqlite"
     with sqlite3.connect(db) as conn:
         conn.execute(
@@ -38,9 +38,15 @@ def lookup(tmp_path, monkeypatch):
                 (CHAT, "owner-answer:conflict", None, "4", None, "clicked"),
                 ("tg:-1009876", "3", "3", None, "17", "Other chat"),
                 (CHAT, "bot-without-id", None, None, None, "No ID"),
+                (CHAT, "bad-thread", "6", None, "invalid", "Bad topic"),
             ],
         )
-    monkeypatch.setenv("NANOCLAW_DB", str(db))
+    return db
+
+
+@pytest.fixture
+def lookup(history_db, monkeypatch):
+    monkeypatch.setenv("NANOCLAW_DB", str(history_db))
     monkeypatch.setenv("NANOCLAW_CHAT_JID", CHAT)
 
     def run(ref):
@@ -65,11 +71,16 @@ def lookup(tmp_path, monkeypatch):
         ("owner-answer:button", "17/2", "17", "Review card", True),
     ],
 )
-def test_link_matches_the_card(lookup, ref, path, topic, preview, button):
+@pytest.mark.parametrize("username", [None, "Public_Group"])
+def test_link_matches_the_card(history_db, lookup, ref, path, topic, preview, button, username):
+    with sqlite3.connect(history_db) as conn:
+        conn.execute("CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, username TEXT)")
+        conn.execute("INSERT INTO chats VALUES (?, 'ChatTitle', ?)", (CHAT, username))
+    destination = username or "c/1234567890"
     assert lookup(ref) == (
         0,
         {
-            "url": f"https://t.me/c/1234567890/{path}",
+            "url": f"https://t.me/{destination}/{path}",
             "chat_jid": CHAT,
             "topic": topic,
             "preview": preview,
@@ -79,7 +90,46 @@ def test_link_matches_the_card(lookup, ref, path, topic, preview, button):
 
 
 @pytest.mark.parametrize(
-    "ref", ["3", "missing", "bot-without-id", "4", "owner-answer:foreign", "owner-answer:conflict"]
+    "schema,current_row",
+    [
+        ("jid TEXT PRIMARY KEY, name TEXT", (CHAT, "LooksLikeAUsername")),
+        ("jid TEXT PRIMARY KEY, name TEXT, username TEXT", None),
+        ("jid TEXT PRIMARY KEY, name TEXT, username TEXT", (CHAT, "ChatTitle", "")),
+        ("jid TEXT PRIMARY KEY, name TEXT, username TEXT", (CHAT, "ChatTitle", "@BadName")),
+        ("jid TEXT PRIMARY KEY, name TEXT, username TEXT", (CHAT, "ChatTitle", "Bad/Name")),
+    ],
+)
+def test_unavailable_username_uses_numeric_link(history_db, lookup, schema, current_row):
+    with sqlite3.connect(history_db) as conn:
+        conn.execute(f"CREATE TABLE chats ({schema})")
+        if current_row is not None:
+            placeholders = ", ".join("?" for _ in current_row)
+            conn.execute(f"INSERT INTO chats VALUES ({placeholders})", current_row)
+        if "username TEXT" in schema:
+            conn.execute("INSERT INTO chats VALUES ('tg:-1009876', 'Other', 'OtherPublic')")
+    assert lookup("owner-answer:button") == (
+        0,
+        {
+            "url": "https://t.me/c/1234567890/17/2",
+            "chat_jid": CHAT,
+            "topic": "17",
+            "preview": "Review card",
+            "linked_button_card": True,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "3",
+        "missing",
+        "bot-without-id",
+        "4",
+        "owner-answer:foreign",
+        "owner-answer:conflict",
+        "bad-thread",
+    ],
 )
 def test_unverified_reference_does_not_produce_a_link(lookup, ref):
     code, result = lookup(ref)

@@ -12,6 +12,17 @@ from pathlib import Path
 
 MESSAGE_ID = re.compile(r"[1-9][0-9]*")
 SUPERGROUP = re.compile(r"tg:-100([1-9][0-9]*)")
+USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
+
+
+def public_username(conn: sqlite3.Connection, chat: str) -> str | None:
+    # Older host stores may not have applied state-030 yet.
+    if not any(column[1] == "username" for column in conn.execute("PRAGMA table_info(chats)")):
+        return None
+    row = conn.execute("SELECT username FROM chats WHERE jid = ?", (chat,)).fetchone()
+    if row and isinstance(row[0], str) and USERNAME.fullmatch(row[0]):
+        return row[0]
+    return None
 
 
 def resolve(conn: sqlite3.Connection, chat: str, reference: str) -> dict:
@@ -44,8 +55,10 @@ def resolve(conn: sqlite3.Connection, chat: str, reference: str) -> dict:
     if thread is not None and not MESSAGE_ID.fullmatch(thread):
         raise ValueError("The message has no valid Telegram topic ID.")
     topic = f"{thread}/" if thread and thread != "1" else ""
+    username = public_username(conn, chat)
+    destination = username if username is not None else f"c/{group[1]}"
     return {
-        "url": f"https://t.me/c/{group[1]}/{topic}{platform_id}",
+        "url": f"https://t.me/{destination}/{topic}{platform_id}",
         "chat_jid": chat,
         "topic": thread,
         "preview": preview or "",

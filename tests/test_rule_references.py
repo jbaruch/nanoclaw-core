@@ -1,6 +1,7 @@
 """Startup budget and skill-owned reference links for core issue #129."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,19 @@ def test_rule_details_are_shipped_and_linked(rule, owner):
     rule_text = (ROOT / f"rules/{rule}.md").read_text()
     installed = f".tessl/plugins/jbaruch/nanoclaw-core/skills/{owner}/references/{rule}.md"
     assert installed in rule_text
+
+
+def test_installed_skill_operands_exist_in_package():
+    prefix = ".tessl/plugins/jbaruch/nanoclaw-core/"
+    files = [*ROOT.glob("rules/*.md"), *ROOT.glob("skills/*/SKILL.md")]
+    operands = {
+        operand
+        for file in files
+        for operand in re.findall(re.escape(prefix) + r"(skills/[\w./-]+)", file.read_text())
+    }
+    assert operands
+    for operand in operands:
+        assert (ROOT / operand.rstrip(".")).is_file(), operand
 
 
 def test_size_trim_preserves_reaction_upgrade_restriction():

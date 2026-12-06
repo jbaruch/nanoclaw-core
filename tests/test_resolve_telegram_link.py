@@ -27,6 +27,8 @@ def lookup(tmp_path, monkeypatch):
             "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
             [
                 (CHAT, "1", "1", None, None, "General"),
+                (CHAT, "5", "5", None, "1", "Forum General"),
+                (CHAT, "owner-answer:general", None, "5", None, "clicked"),
                 (CHAT, "bot-card", "2", None, "17", "Review card"),
                 (CHAT, "owner-answer:button", None, "2", None, "clicked"),
                 (CHAT, "2", "2", None, "17", "Review card"),
@@ -56,6 +58,8 @@ def lookup(tmp_path, monkeypatch):
     ("ref", "path", "topic", "preview", "button"),
     [
         ("1", "1", None, "General", False),
+        ("5", "5", "1", "Forum General", False),
+        ("owner-answer:general", "5", "1", "Forum General", True),
         ("2", "17/2", "17", "Review card", False),
         ("bot-card", "17/2", "17", "Review card", False),
         ("owner-answer:button", "17/2", "17", "Review card", True),

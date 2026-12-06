@@ -16,7 +16,10 @@ alwaysApply: true
 - `reply-threading-enforcement` PreToolUse hook denies standalone `send_message` while latest user inbound is unanswered; it does not deny `pin: true` status/briefing sends, `sender`-set persona sends or maintenance/scheduled sessions.
 - Every response to a user message uses `reply_to` from `<message id="...">`; unsolicited output may stand alone.
 
-- When referring to an earlier Telegram card, invoke `Skill(skill: "query-history")` to resolve the link. Verify it points to the intended card and link it with a short label. Never cite a bare ID or guess a link.
+- Resolve earlier Telegram links in replies and status updates through `Skill(skill: "query-history")`.
+- Verify the target from an authoritative message ID or the full message, never a preview alone.
+- Label the verified link briefly.
+- If verification fails, omit the link and refer to the message without a bare ID.
 
 ## Formatting
 

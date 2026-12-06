@@ -38,6 +38,6 @@ skill_file="/absolute/path/to/loaded/SKILL.md"
 python3 "${skill_file%/*}/scripts/resolve-telegram-link.py" "<message-id>"
 ```
 
-Pass the Telegram, internal bot, or internal button-answer ID. The lookup reads only the current chat and does not change the store or Telegram. Exit 0 prints one JSON line with `{url, chat_jid, topic, preview, linked_button_card}`. A button answer links its original card. Verify the target from an authoritative message ID or the complete source message. Do not verify from the preview alone. Never infer a public username. Exit 1 prints `{error}` to stdout and recovery guidance to stderr. Exit 2 prints usage to stderr only. Do not link anything on failure.
+Pass the Telegram, internal bot, or internal button-answer ID. The lookup reads only the current chat and does not change the store or Telegram. Exit 0 prints one JSON line with `{url, chat_jid, topic, preview, linked_button_card}`. A button answer links its original card. The resolver uses the host's stored public chat username when valid, or the numeric chat path otherwise. Verify the target from an authoritative message ID or the complete source message. Do not verify from the preview alone or infer a username. Exit 1 prints `{error}` to stdout and recovery guidance to stderr. Exit 2 prints usage to stderr only. Do not link anything on failure.
 
 Finish here.

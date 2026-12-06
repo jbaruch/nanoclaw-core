@@ -13,12 +13,15 @@ migration-version or per-record schema-version guarantee.
 | Reader | Table | Required fields and use |
 | --- | --- | --- |
 | `skills/query-history/scripts/query-message-history.py` | `messages` | `chat_jid` scopes to `NANOCLAW_CHAT_JID`; `id` and `timestamp` order results; `id`, `timestamp`, `sender_name`, `content`, `is_from_me` are returned. Keyword filters use `content`; sender filters use `sender_name`. |
+| `skills/query-history/scripts/resolve-telegram-link.py` | `messages` | `chat_jid` scopes both the lookup and any parent lookup to `NANOCLAW_CHAT_JID`; `id` or `telegram_message_id` identifies the reference; `reply_to_message_id` identifies a button answer's parent card by platform ID; `thread_id` and `content` provide the topic and preview. |
+| `skills/query-history/scripts/resolve-telegram-link.py` | `chats` (optional) | `jid` scopes the lookup to the same chat; `username` is public metadata recorded by the host from Telegram's chat object. |
 | Default-silence's registration check (`rules/default-silence.md`) | `registered_groups` | `jid` identifies the current chat; `requires_trigger` selects triggered (`1`) or untriggered (`0`) mode. |
 
 `sender_name` stores `Display (@username)`; `is_from_me = 1` marks the bot's
-own messages. `chats` belongs to the host's history schema, but neither reader
-above queries it or requires its columns. This contract does not require
-unrelated tables or columns to run these reads.
+own messages. The resolver never infers a public username from a chat title,
+sender, or message. If `chats.username` is absent on older hosts, or there is
+no valid username for the current chat, it uses the numeric `t.me/c/` path.
+The resolver does not check live username freshness.
 
 ## Read and refusal behavior
 
@@ -35,6 +38,3 @@ the registration check reports unavailable and stops rather than guessing a
 mode. Check the host DB mount/path and ask the host runtime owner to restore
 the required schema; readers do not repair it. A successful query with no
 matching rows is distinct from a query failure.
-
-
-The Telegram link resolver reads `messages.id`, `chat_jid`, `content`, `telegram_message_id`, `thread_id`, and `reply_to_message_id`. The host owns these fields. The resolver reads only rows in `NANOCLAW_CHAT_JID` and follows a button reply only to a platform ID in that same chat. No username is inferred from the display name.

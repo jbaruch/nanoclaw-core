@@ -12,6 +12,21 @@ from pathlib import Path
 
 MESSAGE_ID = re.compile(r"[1-9][0-9]*")
 SUPERGROUP = re.compile(r"tg:-100([1-9][0-9]*)")
+PUBLIC_USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
+
+
+def public_username(conn: sqlite3.Connection, chat: str) -> str | None:
+    # Older hosts do not expose this optional platform metadata.
+    if not any(column[1] == "username" for column in conn.execute("PRAGMA table_info(chats)")):
+        return None
+    row = conn.execute("SELECT username FROM chats WHERE jid = ?", (chat,)).fetchone()
+    if not row or not isinstance(row[0], str) or not PUBLIC_USERNAME.fullmatch(row[0]):
+        return None
+    conflicting_alias = conn.execute(
+        "SELECT 1 FROM chats WHERE username = ? COLLATE NOCASE AND jid <> ? LIMIT 1",
+        (row[0], chat),
+    ).fetchone()
+    return None if conflicting_alias else row[0]
 
 
 def resolve(conn: sqlite3.Connection, chat: str, reference: str) -> dict:
@@ -43,9 +58,10 @@ def resolve(conn: sqlite3.Connection, chat: str, reference: str) -> dict:
         raise ValueError("The message has no verified Telegram ID.")
     if thread is not None and not MESSAGE_ID.fullmatch(thread):
         raise ValueError("The message has no valid Telegram topic ID.")
+    destination = public_username(conn, chat) or f"c/{group[1]}"
     topic = f"{thread}/" if thread and thread != "1" else ""
     return {
-        "url": f"https://t.me/c/{group[1]}/{topic}{platform_id}",
+        "url": f"https://t.me/{destination}/{topic}{platform_id}",
         "chat_jid": chat,
         "topic": thread,
         "preview": preview or "",

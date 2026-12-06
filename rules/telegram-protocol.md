@@ -18,7 +18,7 @@ alwaysApply: true
 
 - Resolve earlier Telegram links in replies and status updates through `Skill(skill: "query-history")`.
 - Verify the target from an authoritative message ID or the full message, never a preview alone.
-- Label the verified link briefly.
+- Use a brief link label, never a bare message number.
 - If verification fails, omit the link and refer to the message without a bare ID.
 
 ## Formatting

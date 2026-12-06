@@ -34,7 +34,11 @@ The script uses the host's current `NANOCLAW_CHAT_JID` and native read-only
 - An individually oversized message is supplied as `{id}` instead. Retrieve its original text in Step 2.
 - If `data.truncated` is true, pending messages were omitted to fit the output bound. Answer only the supplied messages. Each drop is supplied once.
 
-See the [seen-state and host schema contract](references/state-schema.md).
+For the seen-state and host schema contract, read this path relative to the installed plugin root.
+
+```text
+skills/check-unanswered/references/state-schema.md
+```
 
 ## Step 2 — Answer the dropped requests
 
@@ -53,8 +57,8 @@ If `content` is absent:
 - Read the original `messages` row from the same native read-only database.
   Use bound parameters for both the supplied `id` and verified current
   `chat_jid`, with `LIMIT 1`. Never interpolate message IDs into SQL or shell text.
-- Read long content in bounded chunks until complete. Keep each tool result
-  at or below 25 KB of text, including formatting.
+- Read long content in bounded chunks until complete. Apply the tool-result
+  limit in `rules/query-size-limits.md` to each result, including formatting.
 - If the row is missing or unreadable, or the full request cannot be retrieved,
   skip it. Do not guess or answer from a partial request.
 

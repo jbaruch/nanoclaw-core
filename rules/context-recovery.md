@@ -18,4 +18,4 @@ alwaysApply: true
 
 ## Detail
 
-- Schema and incident context: `/home/node/.claude/skills/tessl__query-history/references/context-recovery.md`.
+- Schema and incident context: `.tessl/plugins/jbaruch/nanoclaw-core/skills/query-history/references/context-recovery.md`.

@@ -5,10 +5,10 @@ import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE = "/home/node/.claude/skills/tessl__current-tz/scripts/read-current-tz.py"
+HELPER = ".tessl/plugins/jbaruch/nanoclaw-core/skills/current-tz/scripts/read-current-tz.py"
 
 
-def test_named_provider_contract_and_native_skill_lookup_are_co_shipped():
+def test_named_provider_contract_and_helper_reference_are_co_shipped():
     manifest = json.loads((ROOT / ".tessl-plugin/plugin.json").read_text())
     assert manifest["name"] == "jbaruch/nanoclaw-core"
     assert "skills/current-tz" in manifest["skills"]
@@ -21,7 +21,7 @@ def test_named_provider_contract_and_native_skill_lookup_are_co_shipped():
     for path in paths:
         assert path.is_file() and not path.is_symlink()
         assert path.resolve().is_relative_to(ROOT)
-    assert NATIVE in paths[0].read_text() and NATIVE in paths[1].read_text()
+    assert HELPER in paths[0].read_text() and HELPER in paths[1].read_text()
 
 
 def test_declared_reader_emits_real_json_without_changing_the_fixture_store(

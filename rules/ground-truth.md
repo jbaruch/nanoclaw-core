@@ -36,7 +36,7 @@ alwaysApply: true
 Narrow exception for disposal of a task-owned browser tab.
 
 - Applies only when no authorized authoritative post-close read is available.
-- Preconditions are binding. Read `/home/node/.claude/skills/tessl__core-rule-details/references/ground-truth.md` section Task-owned tab disposal before relying on this exception.
+- Preconditions are binding. Read `.tessl/plugins/jbaruch/nanoclaw-core/skills/core-rule-details/references/ground-truth.md` section Task-owned tab disposal before relying on this exception.
 - Every other action and every claim of success requires independent verification.
 
 ## Stale memory

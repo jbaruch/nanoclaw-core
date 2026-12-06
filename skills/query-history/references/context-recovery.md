@@ -1,7 +1,6 @@
 # Context Recovery Detail
 
-The helper's installed-container path follows the standard `tessl__<name>`
-mount convention. In a checkout, the script is
+In a package checkout, the script is
 `skills/query-history/scripts/query-message-history.py`.
 
 For the host schema owner, required fields and refusal behavior, see the

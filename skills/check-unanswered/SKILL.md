@@ -18,7 +18,7 @@ For a cadence wake, use the supplied precheck data; do not run the script again.
 For an explicit check, run:
 
 ```bash
-python3 /home/node/.claude/skills/tessl__check-unanswered/scripts/check-unanswered.py
+python3 .tessl/plugins/jbaruch/nanoclaw-core/skills/check-unanswered/scripts/check-unanswered.py
 ```
 
 The script uses the host's current `NANOCLAW_CHAT_JID` and native read-only

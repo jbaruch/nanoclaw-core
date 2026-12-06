@@ -30,4 +30,4 @@ For inbound user tasks taking >2 seconds:
 
 - Use Telegram HTML, never Markdown; see `rules/telegram-protocol.md`.
 
-- Detail: `/home/node/.claude/skills/tessl__core-rule-details/references/core-behavior.md`.
+- Detail: `.tessl/plugins/jbaruch/nanoclaw-core/skills/core-rule-details/references/core-behavior.md`.

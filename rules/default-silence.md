@@ -32,6 +32,6 @@ alwaysApply: true
 ## Chat mode
 
 - Untriggered (`requires_trigger=0`): join when useful. Triggered (`1`, default): join only when staying out would clearly be a miss.
-- Registration authority, fields and refusals: [read-only legacy tables contract](/home/node/.claude/skills/tessl__query-history/references/legacy-tables.md).
+- Registration: [read-only legacy tables contract](.tessl/plugins/jbaruch/nanoclaw-core/skills/query-history/references/legacy-tables.md).
 
-- Detail: `/home/node/.claude/skills/tessl__core-rule-details/references/default-silence.md`.
+- Detail: `.tessl/plugins/jbaruch/nanoclaw-core/skills/core-rule-details/references/default-silence.md`.

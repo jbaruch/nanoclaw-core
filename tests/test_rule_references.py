@@ -32,7 +32,8 @@ def test_rule_details_are_shipped_and_linked(rule, owner):
     skill = (ROOT / f"skills/{owner}/SKILL.md").read_text()
     assert f"references/{rule}.md" in skill
     rule_text = (ROOT / f"rules/{rule}.md").read_text()
-    assert f"/home/node/.claude/skills/tessl__{owner}/references/{rule}.md" in rule_text
+    installed = f".tessl/plugins/jbaruch/nanoclaw-core/skills/{owner}/references/{rule}.md"
+    assert installed in rule_text
 
 
 def test_size_trim_preserves_reaction_upgrade_restriction():

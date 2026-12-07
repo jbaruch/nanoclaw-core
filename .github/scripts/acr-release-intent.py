@@ -9,7 +9,9 @@ import subprocess
 def version(commit):
     ref = f"{commit}:agent-plugin.yaml"
     manifest = subprocess.check_output(["git", "show", ref], text=True)
-    fields = re.findall(r"^version:[ \t]*(.*)$", manifest, re.MULTILINE)
+    fields = re.findall(
+        r"""^(?:version|'version'|"version")[ \t]*:[ \t]*(.*)$""", manifest, re.MULTILINE
+    )
     # Use the top-level numeric scalar format Tessl can also stamp.
     match = (
         re.fullmatch(r"""(['"]?)([0-9]+\.[0-9]+\.[0-9]+)\1[ \t]*(?:#.*)?""", fields[0])

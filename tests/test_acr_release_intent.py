@@ -14,6 +14,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/acr-release-inte
     ("candidate", "expected"),
     [
         ("version: 0.1.181\n", "requested=true\n"),
+        ('"version": 0.1.181\n', "requested=true\n"),
+        ('version: 0.1.181\n"version": 0.1.182\n', None),
         ("version: '0.1.180' # explicit\n", "requested=false\n"),
         ("version: 0.1.179\n", None),
         ("version: latest\n", None),

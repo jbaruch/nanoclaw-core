@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Emit release intent from the before and source ACR manifest versions."""
 
 import os
@@ -20,9 +21,14 @@ def version(commit):
     return tuple(map(int, match[2].split(".")))
 
 
-before = version(os.environ["BEFORE"])
-current = version(os.environ["SOURCE_COMMIT"])
-if current < before:
-    raise SystemExit("ACR release version must increase, not decrease")
-with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-    print(f"requested={str(current > before).lower()}", file=output)
+def main():
+    before = version(os.environ["BEFORE"])
+    current = version(os.environ["SOURCE_COMMIT"])
+    if current < before:
+        raise SystemExit("ACR release version must increase, not decrease")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"requested={str(current > before).lower()}", file=output)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.180 — 2026-12-07
+
+- chore(deps): update jbaruch/coding-policy digest to 464ad35 (#158)
+
 ## 0.1.179 — 2026-12-06
 
 - Apply stable Telegram linking to user-facing status updates (#156)

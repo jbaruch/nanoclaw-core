@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.181 — 2026-12-07
+
+- ci: publish explicit Core ACR releases (#159)
+
 ## 0.1.180 — 2026-12-07
 
 - chore(deps): update jbaruch/coding-policy digest to 464ad35 (#158)

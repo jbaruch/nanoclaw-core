@@ -55,32 +55,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           SOURCE_COMMIT: ${{ github.sha }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import re
-          import subprocess
-
-          def version(commit):
-              ref = f"{commit}:agent-plugin.yaml"
-              manifest = subprocess.check_output(["git", "show", ref], text=True)
-              fields = re.findall(r"^version:[ \t]*(.*)$", manifest, re.MULTILINE)
-              # Use the top-level numeric scalar format Tessl can also stamp.
-              match = (
-                  re.fullmatch(r"""(['"]?)([0-9]+\.[0-9]+\.[0-9]+)\1[ \t]*(?:#.*)?""", fields[0])
-                  if len(fields) == 1 else None
-              )
-              if match is None:
-                  raise SystemExit(f"{ref} must declare one top-level numeric version")
-              return tuple(map(int, match[2].split(".")))
-
-          before = version(os.environ["BEFORE"])
-          current = version(os.environ["SOURCE_COMMIT"])
-          if current < before:
-              raise SystemExit("ACR release version must increase, not decrease")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print(f"requested={str(current > before).lower()}", file=output)
-          PY
+        run: python3 .github/scripts/acr-release-intent.py
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.release.outputs.requested == 'true'
         with:

@@ -24,6 +24,27 @@ Load the installed skill and use the absolute location of its active
 adapter-specific variable or the shell working directory. See the
 [installed skill root contract](skills/current-tz/references/installed-skill-root.md).
 
+## Core publication
+
+To release Core to ACR, raise the top-level `version` in `agent-plugin.yaml`
+in a reviewed PR and record the release in [ACR-CHANGELOG.md](ACR-CHANGELOG.md).
+Choose an unused version higher than both the current manifest and the latest
+ACR release. Tessl's automated stamps go in `CHANGELOG.md`.
+After the shared tests pass, ACR publishes the exact commit from that `main`
+push. A same-version push, including edits elsewhere in the manifest, does not
+build or publish ACR, and creating or recreating `main` does not trigger an ACR
+release. Tessl still auto-bumps and stamps its changelog. Its bookkeeping can
+update the ACR manifest without creating an ACR release, and the ACR job does
+not wait for Tessl.
+
+If ACR fails after pushing the tag, check that the remote tag resolves to the
+original run's commit and that there is no GitHub release for it. Rerun only
+the ACR job in that original workflow run, even if `main` has advanced. Do not
+start a new dispatch, bump the version just to retry, or move the tag. If a
+release already exists, verify its tag, manifest, archive, and checksums
+instead of republishing. Reconcile a mismatched tag, incomplete release, or
+inconclusive lookup before retrying.
+
 ## Rules
 
 | Rule | Scope | Summary |

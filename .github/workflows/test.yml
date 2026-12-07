@@ -38,7 +38,7 @@ jobs:
       # skill-bundle sys.path layout via pyrightconfig.json. `--warnings`
       # makes warnings (not just errors) fail the step's exit code.
       - name: Type check (pyright)
-        run: python -m pyright --warnings skills/ tests/
+        run: python -m pyright --warnings skills/ tests/ .github/scripts/acr-release-intent.py
 
       - name: Pytest
         run: python -m pytest

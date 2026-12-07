@@ -25,9 +25,59 @@ jobs:
       id-token: write
       contents: write
       pull-requests: write
-    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@464ad35cca946798b5396b1ae7e173e5dc172dea # main
+    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@b5f611e2c9e130dfc498cbfcaed1eeb3348cebb9 # main
     secrets:
       TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}
     with:
       stamp-changelog: true
+      sync-acr-manifest: false
       skill-review-credit-outage: skip
+
+  acr:
+    needs: gate
+    # The legacy Tessl channel must not gate ACR publication.
+    # A fresh dispatch is not release intent. Tessl's token suppresses its
+    # bookkeeping pushes, and those bot pushes are not release intent either.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.created == false && github.event.deleted == false &&
+      github.actor != 'github-actions[bot]'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Check for an explicit ACR version bump
+        id: release
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: python3 .github/scripts/acr-release-intent.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release.outputs.requested == 'true'
+        with:
+          repository: jbaruch/agentic-context-registry
+          # On each Coding Policy publisher update, review and match its ACR source pin.
+          ref: 7ddd0254d2cb9a1e1a3c0558a7409f677e9d7ef4
+          path: .test-dependencies/acr
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.release.outputs.requested == 'true'
+        with:
+          go-version-file: .test-dependencies/acr/go.mod
+          cache-dependency-path: .test-dependencies/acr/go.sum
+      - name: Build pinned ACR publisher
+        if: steps.release.outputs.requested == 'true'
+        working-directory: .test-dependencies/acr
+        run: go build -o "$RUNNER_TEMP/acr" ./cmd/acr
+      - uses: jbaruch/coding-policy/.github/actions/publish-acr@464ad35cca946798b5396b1ae7e173e5dc172dea # main
+        if: steps.release.outputs.requested == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          bin-directory: ${{ runner.temp }}
+          source-commit: ${{ github.sha }}

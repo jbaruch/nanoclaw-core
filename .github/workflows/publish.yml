@@ -25,11 +25,12 @@ jobs:
       id-token: write
       contents: write
       pull-requests: write
-    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@464ad35cca946798b5396b1ae7e173e5dc172dea # main
+    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@b5f611e2c9e130dfc498cbfcaed1eeb3348cebb9 # main
     secrets:
       TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}
     with:
       stamp-changelog: true
+      sync-acr-manifest: false
       skill-review-credit-outage: skip
 
   acr:

@@ -16,6 +16,7 @@ dist/
 # Node / vendored deps (defensive — none currently in tree, but
 # common cross-cutting clutter when scripts grow toolchains)
 node_modules/
+/.test-dependencies/acr/
 
 # OS
 .DS_Store

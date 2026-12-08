@@ -53,6 +53,10 @@ MAX_STATE_BYTES = 16_384
 MAX_OUTPUT_BYTES = 25_000
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
+# The default session answers without a progress reaction, often over several
+# minutes. Leave its turn alone; a real drop is still recovered within ~25 min
+# on the 5-minute cadence (nanoclaw-admin#1428).
+ANSWER_GRACE = timedelta(minutes=20)
 
 
 def encoded(value):
@@ -80,12 +84,33 @@ def candidates(conn, chat, now):
                 SELECT 1 FROM reactions r WHERE r.message_chat_jid = m.chat_jid
                   AND r.message_id = m.id AND r.reactor_jid = 'bot@telegram'
               )
+              -- A later owner message replying to this one (e.g. a voice note
+              -- refining a text) that the bot already answered or reacted to
+              -- means the request is being handled (nanoclaw-admin#1428).
+              AND NOT EXISTS (
+                SELECT 1 FROM messages o WHERE o.chat_jid = m.chat_jid
+                  AND o.is_from_me = 0 AND o.is_bot_message = 0
+                  AND (o.reply_to_message_id = m.id
+                       OR o.reply_to_message_id = m.telegram_message_id)
+                  AND (
+                    EXISTS (
+                      SELECT 1 FROM messages r WHERE r.chat_jid = o.chat_jid
+                        AND (r.is_from_me = 1 OR r.is_bot_message = 1)
+                        AND (r.reply_to_message_id = o.id
+                             OR r.reply_to_message_id = o.telegram_message_id)
+                    )
+                    OR EXISTS (
+                      SELECT 1 FROM reactions x WHERE x.message_chat_jid = o.chat_jid
+                        AND x.message_id = o.id AND x.reactor_jid = 'bot@telegram'
+                    )
+                  )
+              )
             ORDER BY julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
                 chat,
                 (now - timedelta(hours=24)).isoformat(),
-                (now - timedelta(seconds=60)).isoformat(),
+                (now - ANSWER_GRACE).isoformat(),
                 offset,
             ),
         ).fetchall()

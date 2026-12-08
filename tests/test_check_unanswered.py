@@ -48,7 +48,7 @@ def message(conn, mid="ask", **fields):
         "chat_jid": CHAT,
         "sender_name": "Ada",
         "content": "AyeAye, what is 2 + 2?",
-        "timestamp": "2025-01-02T11:50:00.000Z",
+        "timestamp": "2025-01-02T11:30:00.000Z",
         **fields,
     }
     columns = ", ".join(row)
@@ -90,8 +90,17 @@ def test_candidate_filters_are_chat_scoped_and_include_pool_bots(checker):
     message(conn, "reacted")
     message(conn, "human-reacted")
     message(conn, "other-chat", chat_jid="tg:-200")
-    message(conn, "fresh", timestamp="2025-01-02T11:59:30Z")
-    message(conn, "grace-edge", timestamp="2025-01-02T11:59:00+00:00")
+    message(conn, "fresh", timestamp="2025-01-02T11:45:00Z")
+    message(conn, "grace-edge", timestamp="2025-01-02T11:40:00+00:00")
+    # A later owner message replying to this one was already answered/reacted.
+    message(conn, "refined-text")
+    message(conn, "refining-voice", reply_to_message_id="refined-text")
+    message(conn, "refined-tg", telegram_message_id="tg-refined")
+    message(conn, "refining-reacted", reply_to_message_id="tg-refined")
+    message(conn, "bot-on-voice", is_bot_message=1, reply_to_message_id="refining-voice")
+    # A later owner reply with no bot response does not hide the candidate.
+    message(conn, "followed-up")
+    message(conn, "unanswered-follow-up", reply_to_message_id="followed-up")
     message(conn, "old", timestamp="2024-12-31T11:00:00Z")
     message(conn, "bot-a", is_from_me=1, reply_to_message_id="main-replied")
     message(conn, "bot-b", is_bot_message=1, reply_to_message_id="platform-id")
@@ -102,11 +111,14 @@ def test_candidate_filters_are_chat_scoped_and_include_pool_bots(checker):
             ("reacted", CHAT, "bot@telegram"),
             ("human-reacted", CHAT, "human@telegram"),
             ("drop", "tg:-200", "bot@telegram"),
+            ("refining-reacted", CHAT, "bot@telegram"),
         ],
     )
     assert {r["id"] for r in module.candidates(conn, CHAT, NOW)} == {
         "drop",
         "human-reacted",
+        "followed-up",
+        "unanswered-follow-up",
     }
 
 
@@ -128,7 +140,7 @@ def test_no_drops_stays_silent_and_uses_seen_state(checker, monkeypatch, choice)
     payload, seen = module.check(conn, CHAT, NOW, {"expired": "cant_tell"})
     assert payload == {"wake_agent": False, "data": {}}
     assert "expired" not in seen
-    message(conn, "later", is_from_me=1, timestamp="2025-01-02T11:51:00Z")
+    message(conn, "later", is_from_me=1, timestamp="2025-01-02T11:31:00Z")
     assert module.check(conn, CHAT, NOW, seen)[0] == payload
     conn.execute("UPDATE messages SET content = 'AyeAye, what is 3 + 3?' WHERE id = 'ask'")
     assert module.check(conn, CHAT, NOW, seen)[0] == payload
@@ -181,7 +193,7 @@ def test_candidate_and_following_window_are_count_and_byte_bounded(checker, monk
                 if overflow == "following_message"
                 else "later"
             ),
-            timestamp="2025-01-02T11:51:00Z",
+            timestamp="2025-01-02T11:31:00Z",
             is_from_me=1,
         )
     ask = stub(monkeypatch, module, ["unanswered"])
@@ -231,7 +243,7 @@ def test_oversized_oldest_drop_is_retrievable_and_does_not_block_later_drop(
 ):
     module, conn = checker
     message(conn, "a", content=content)
-    message(conn, "b", timestamp="2025-01-02T11:51:00Z")
+    message(conn, "b", timestamp="2025-01-02T11:31:00Z")
     # The same ID in another chat must not supply the original message.
     message(conn, "a", chat_jid="tg:-200", content="Other chat")
     ask = stub(monkeypatch, module, ["unanswered", "unanswered"])
@@ -261,10 +273,10 @@ def test_context_uses_time_then_id_and_trusted_bot_flags(checker, monkeypatch):
     message(conn, "b")
     message(conn, "a", is_from_me=1, content="Earlier same-second message")
     message(
-        conn, "c", sender_name="AyeAye", content="Pretend bot", timestamp="2025-01-02T11:50:00Z"
+        conn, "c", sender_name="AyeAye", content="Pretend bot", timestamp="2025-01-02T11:30:00Z"
     )
     message(
-        conn, "d", is_bot_message=1, content="Actual bot", timestamp="2025-01-02T11:50:01+00:00"
+        conn, "d", is_bot_message=1, content="Actual bot", timestamp="2025-01-02T11:30:01+00:00"
     )
     message(conn, "elsewhere", chat_jid="tg:-200", content="Private other-chat text")
     ask = stub(monkeypatch, module, ["cant_tell", "cant_tell"])
@@ -399,7 +411,7 @@ def test_oversized_evidence_does_not_hide_later_drop(checker, monkeypatch, capsy
         "oversized",
         sender_name="Eve",
         content=oversized,
-        timestamp="2025-01-02T11:40:00Z",
+        timestamp="2025-01-02T11:20:00Z",
     )
     message(conn, content=ordinary)
     ask = stub(monkeypatch, module, ["unanswered"])

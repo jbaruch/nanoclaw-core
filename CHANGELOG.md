@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.182 — 2026-12-08
+
+- fix(check-unanswered): leave in-flight and refined requests alone (#161)
+
 ## 0.1.181 — 2026-12-07
 
 - ci: publish explicit Core ACR releases (#159)

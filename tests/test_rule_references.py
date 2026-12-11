@@ -118,9 +118,13 @@ def test_authored_paths_do_not_depend_on_tessl_layout():
         assert ".tessl/plugins/" not in file.read_text(), file
 
 
-def test_size_trim_preserves_reaction_upgrade_restriction():
+def test_acknowledgement_does_not_describe_removed_react_first_hook():
     rule = (ROOT / "rules/telegram-protocol.md").read_text()
-    assert "only to upgrade" in rule
+    ack = rule.split("## Acknowledgement\n", 1)[1].split("\n## ", 1)[0]
+    assert "react-first" not in ack
+    assert "only to upgrade" not in ack
+    assert "live status" in ack
+    assert "React →" not in ack
 
 
 def test_harness_nudge_is_a_scoped_internal_only_narration_exception():

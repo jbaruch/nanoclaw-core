@@ -7,9 +7,9 @@ alwaysApply: true
 ## Acknowledgement
 
 - No runtime hook reacts to messages; progress shows as a live status. No manual receipt ACK needed.
-- Jev-passed unaddressed messages get no runtime status. If answering, use 👍 for long tasks per `rules/core-behavior.md`; if silent, add none.
+- Jev-passed unaddressed messages: if answering, use 👍 for long tasks per `rules/core-behavior.md`; if silent, add none.
 - Use `react_to_message` only when a reaction adds signal: 👌 got it/working, 👍 acknowledged/done, 🔥 urgent, 🤔 thinking/investigating, 🤝 done/confirmed. Each call replaces the prior emoji; unsupported emoji fall back to 👍.
-- React → work → deliver; never send "I'm starting now" text.
+- Work → deliver; never send "I'm starting now" text. React only per the rule above.
 
 ## Reply threading
 

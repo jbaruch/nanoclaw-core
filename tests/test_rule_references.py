@@ -124,6 +124,7 @@ def test_acknowledgement_does_not_describe_removed_react_first_hook():
     assert "react-first" not in ack
     assert "only to upgrade" not in ack
     assert "live status" in ack
+    assert "React →" not in ack
 
 
 def test_harness_nudge_is_a_scoped_internal_only_narration_exception():

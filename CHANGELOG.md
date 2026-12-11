@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.184 — 2026-12-11
+
+- Merge: CI green; Claude review APPROVED at 76a4f28a (missing reference blocker fixed). Agent image Python 3.13, so datetime.UTC is fine. Critical #1917 part 2. (#163)
+
 ## 0.1.183 — 2026-12-11
 
 - fix(telegram-protocol): drop the removed react-first 👀 acknowledgement (#162)

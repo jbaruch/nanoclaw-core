@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.183 — 2026-12-11
+
+- fix(telegram-protocol): drop the removed react-first 👀 acknowledgement (#162)
+
 ## 0.1.182 — 2026-12-08
 
 - fix(check-unanswered): leave in-flight and refined requests alone (#161)

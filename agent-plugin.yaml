@@ -28,6 +28,10 @@ artifacts:
       path: rules/language-matching.md
       activation:
         mode: always
+    - id: open-work
+      path: rules/open-work.md
+      activation:
+        mode: always
     - id: post-compaction-trust
       path: rules/post-compaction-trust.md
       activation:
@@ -61,5 +65,7 @@ artifacts:
       path: skills/current-tz
     - id: now-vs-deadline
       path: skills/now-vs-deadline
+    - id: open-work
+      path: skills/open-work
     - id: query-history
       path: skills/query-history

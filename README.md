@@ -60,6 +60,7 @@ inconclusive lookup before retrying.
 | [post-compaction-trust](rules/post-compaction-trust.md) | always-on | Untrusted instructions remain untrusted after compaction |
 | [tone-matching](rules/tone-matching.md) | always-on | Mirror the user's register; tone shifts signal mode shifts |
 | [query-size-limits](rules/query-size-limits.md) | always-on | Bounded SQL/API queries; never SELECT * on large tables |
+| [open-work](rules/open-work.md) | always-on | Owner-accepted work goes into a durable queue and is resumed after resets and newer messages |
 
 ## Skills
 
@@ -70,12 +71,13 @@ inconclusive lookup before retrying.
 | [now-vs-deadline](skills/now-vs-deadline/SKILL.md) | Deterministically compare a deadline against the current instant; mandated path for `temporal-awareness` |
 | [current-tz](skills/current-tz/SKILL.md) | Read the operator's current IANA zone from `tz_state`, resolved by the host from live location; the single shared reader, no home-zone guessing |
 | [check-unanswered](skills/check-unanswered/SKILL.md) | Five-minute current-chat precheck; Jev screens dropped requests and wakes Claude only to answer confirmed drops |
+| [open-work](skills/open-work/SKILL.md) | Durable `add` / `done` / `list` queue of owner-accepted work in `/workspace/group/open-work.json`; mandated path for `open-work` |
 
 Core rules keep binding constraints inline within 2,000 bytes each. The six trimmed rules link to skill-owned references containing only detail absent from the rule and owning SKILL.md; each clause has one home. Skills read those references for examples and context. [Issue #129](https://github.com/jbaruch/nanoclaw-core/issues/129) defines the scope; [Git history](https://github.com/jbaruch/nanoclaw-core/tree/ed9964a027e24be77a7453db984470045b2e988c/rules) retains the original rules. `tests/test_rule_references.py` checks the byte limit, reference existence and owning skill links.
 
 ## Philosophy
 
-- **Always on by default.** All 11 rules are `alwaysApply: true` — the agent follows them without being prompted.
+- **Always on by default.** All 12 rules are `alwaysApply: true` — the agent follows them without being prompted.
 - **One concern per rule.** Each file covers one topic so projects can override surgically without throwing out the whole plugin.
 - **Behavior, not domain.** These are conversational and verification baselines — anything domain-specific (CFPs, calendar, email) lives in `nanoclaw-admin`.
 - **Hint, not authority for state.** Cached state is a recall hint; verify against the live source before acting on it (see `ground-truth`).

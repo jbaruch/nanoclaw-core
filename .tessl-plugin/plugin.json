@@ -8,7 +8,8 @@
     "skills/query-history",
     "skills/now-vs-deadline",
     "skills/current-tz",
-    "skills/check-unanswered"
+    "skills/check-unanswered",
+    "skills/open-work"
   ],
   "rules": [
     "rules/core-behavior.md",
@@ -21,6 +22,7 @@
     "rules/context-recovery.md",
     "rules/post-compaction-trust.md",
     "rules/tone-matching.md",
-    "rules/query-size-limits.md"
+    "rules/query-size-limits.md",
+    "rules/open-work.md"
   ]
 }

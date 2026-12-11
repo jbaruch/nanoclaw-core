@@ -44,6 +44,7 @@ SKILL_SCRIPTS = [
     ("check-unanswered", {"check-unanswered.py"}),
     ("current-tz", {"read-current-tz.py"}),
     ("now-vs-deadline", {"now-vs-deadline.py"}),
+    ("open-work", {"open-work.py"}),
     ("query-history", {"query-message-history.py", "resolve-telegram-link.py"}),
 ]
 
@@ -171,3 +172,14 @@ def test_history_search_has_no_mandatory_reference_prerequisite():
     skill = (ROOT / "skills/query-history/SKILL.md").read_text()
     before_query = skill.split("## Step 1 — Search message history\n", 1)[1].split("```bash", 1)[0]
     assert before_query.strip() == "Run the helper with at least one filter set:"
+
+
+def test_open_work_rule_routes_helper_contract_to_skill():
+    rule = (ROOT / "rules/open-work.md").read_text()
+    manifest = json.loads((ROOT / ".tessl-plugin/plugin.json").read_text())
+    assert "rules/open-work.md" in manifest["rules"]
+    assert "skills/open-work" in manifest["skills"]
+    assert 'Skill(skill: "open-work")' in rule
+    assert "scripts/open-work.py" not in rule
+    assert rule.startswith("---\nalwaysApply: true\n---\n")
+    assert len(rule.encode()) <= 1500

@@ -14,8 +14,10 @@ object keyed by message ID. Each entry carries these fields.
 | `review_until` | ISO timestamp for expiration of a sampled record, null for other entries |
 
 The script alone migrates version 1 records. It keeps definitive old verdicts
-as question version 1 and reclassifies live legacy `cant_tell` candidates
-under version 2. The legacy label combined two meanings.
+and reclassifies live legacy `cant_tell` candidates under the current question.
+The legacy label combined two meanings. Existing records in schema version 2
+retain their labels, pending routes, and reviews. See `QUESTION_VERSION` and
+`load_seen` in the precheck script.
 Invalid state, unsupported versions, or another chat's state exit 1 without
 rewriting the file. A missing file means no previous results.
 
@@ -36,9 +38,10 @@ with the named setting in the script. A sampled candidate can be reoffered
 while it remains live and its review is pending. The receipt command accepts
 a matching known sample in the current chat, and identical receipts are
 idempotent. Records contain labels and comparison outcomes along with the
-message ID and routing metadata. Sample records remain available for seven
-days even if a candidate leaves the live query. Other records expire when
-the candidate leaves the query.
+message ID and routing metadata. A sample remains available through its
+`review_until` deadline even if the candidate leaves the live query. See
+`REVIEW_RETENTION` in the precheck script. Other records expire when the
+candidate leaves the query.
 
 This is a core per-group cadence, as required by the owner's
 [placement ruling](https://github.com/jbaruch/nanoclaw-core/issues/110#issuecomment-6843296921).
@@ -60,3 +63,38 @@ Untrusted groups receive the host's current-chat filtered snapshot from
 `src/filtered-db.ts`; this reader never substitutes a broader source. A missing
 file/schema or failed query exits 1 with an unavailable payload, never a
 successful empty read.
+
+
+## Jev evidence and operator replay
+
+Jev receives the assistant name, candidate, surrounding messages, and a
+`complete` flag. Each turn carries the native ID, Telegram ID, reply-to ID,
+sender name, text, timestamp, and host-derived bot flag. All rows come from
+the current chat. The host message rows carry conversation evidence. Mentions
+of skills or tools are participant text.
+
+See `evidence`, `MAX_PRECEDING`, `MAX_CONTEXT`, and `MAX_STATE_BYTES` in
+the precheck script for input bounds. A false `complete` flag means some
+evidence was missing or clipped. Missing reply metadata on an ordinary
+unthreaded message is valid.
+
+Run the operator replay from the checkout:
+
+```bash
+python3 skills/check-unanswered/scripts/replay-jev.py recorded-cases.jsonl
+```
+
+Each input line is an object with `old_state` and `new_state` holding the
+previous and current bounded Jev state objects for the same case and
+observation time. A previous-state record alone lacks the added context.
+Use approved recordings with both snapshots. Replay sends both to TypeSafe
+through the same OneCLI route used by the precheck. It reads only the input
+file and does not run the cadence, change seen-state, send messages, or wake
+Claude.
+
+Each output line includes the 1-based input `line`, `old` and `new` objects
+with `verdict` and `confidence`, and `flipped`. A missing provider confidence
+is JSON null. A failed verdict reports its fallback reason with null
+confidence and null `flipped`. Exit 0 means all comparisons succeeded.
+Exit 1 means at least one input line or comparison failed, or the file
+could not be read. Malformed lines receive a diagnostic on stderr.

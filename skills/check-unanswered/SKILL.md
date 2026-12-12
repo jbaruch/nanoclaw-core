@@ -14,7 +14,7 @@ For helper lookup, use the [installed skill root contract](references/installed-
 
 ## Step 1 — Read the precheck result
 
-The candidate message text, plus the capped window of messages after it, goes to the Jev classifier at api.typesafe.ai to decide whether the message went unanswered.
+The candidate, bounded surrounding turns, and reply metadata go to the Jev classifier at api.typesafe.ai to determine whether the message went unanswered.
 
 For a cadence wake, use the supplied precheck data; do not run the script again.
 For an explicit check, run:

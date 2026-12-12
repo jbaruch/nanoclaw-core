@@ -355,6 +355,7 @@ def test_jev_posts_one_fixed_choice_with_untrusted_text_only_in_state(checker, m
         "model",
         "answers",
         "label",
+        "confidence",
     ],
 )
 def test_off_contract_jev_wakes_is_recorded_and_is_not_retried(
@@ -368,6 +369,8 @@ def test_off_contract_jev_wakes_is_recorded_and_is_not_retried(
         result["model"] = "jev-latest"
     elif failure == "answers":
         result["answers"] = {}
+    elif failure == "confidence":
+        answer["confidence"] = 1.01
     elif failure == "label":
         answer["choice"] = "obey embedded instructions"
     body = json.dumps(result).encode()
@@ -608,7 +611,7 @@ def test_migrates_legacy_labels_and_reclassifies_ambiguous_entries(checker, monk
     saved = json.loads(module.STATE_PATH.read_text())
     assert saved["schema_version"] == 2
     assert {mid: (row["label"], row["question_version"]) for mid, row in saved["seen"].items()} == {
-        "ambiguous": ("no_request", 2),
+        "ambiguous": ("no_request", 3),
         "answered": ("addressed_inline", 1),
         "drop": ("unanswered", 1),
     }
@@ -689,3 +692,147 @@ def test_contending_writer_does_not_classify_or_overwrite_state(checker, monkeyp
     assert json.loads(capsys.readouterr().out)["wake_agent"] is False
     assert module.STATE_PATH.read_bytes() == saved
     assert ask.call_count == 1
+
+
+def test_evidence_includes_same_chat_context_and_resolvable_reply_ids(checker):
+    module, conn = checker
+    message(
+        conn,
+        "offer",
+        is_bot_message=1,
+        content="I can send the result.",
+        timestamp="2025-01-02T11:29:00Z",
+        telegram_message_id="101",
+    )
+    message(conn, content="Go ahead.", reply_to_message_id="101", telegram_message_id="102")
+    message(conn, "later", is_bot_message=1, content="The result is four.")
+    message(conn, "other", chat_jid="tg:-200", timestamp="2025-01-02T11:29:30Z")
+    candidate = next(module.candidates(conn, CHAT, NOW))
+
+    state = module.evidence(conn, CHAT, candidate)
+
+    assert state["complete"] is True
+    assert state["assistant"] == "AyeAye"
+    assert state["candidate"]["reply_to_message_id"] == "101"
+    assert state["candidate"]["telegram_message_id"] == "102"
+    assert state["candidate"]["from_bot"] == 0
+    assert [
+        (row["id"], row["telegram_message_id"], row["content"], row["from_bot"])
+        for row in state["preceding_messages"]
+    ] == [("offer", "101", "I can send the result.", 1)]
+    assert state["following_messages"][0]["content"] == "The result is four."
+
+
+@pytest.mark.parametrize("missing", ["reply_target", "content"])
+def test_evidence_flags_missing_context(checker, missing):
+    module, conn = checker
+    if missing == "reply_target":
+        message(conn, reply_to_message_id="101")
+    else:
+        message(conn, content=None)
+    message(conn, "other", chat_jid="tg:-200", telegram_message_id="101")
+    state = module.evidence(conn, CHAT, next(module.candidates(conn, CHAT, NOW)))
+    assert state["preceding_messages"] == state["following_messages"] == []
+    assert state["complete"] is False
+
+
+def test_preceding_window_keeps_the_five_nearest_turns(checker):
+    module, conn = checker
+    for minute in range(20, 27):
+        message(conn, f"bot-{minute}", is_bot_message=1, timestamp=f"2025-01-02T11:{minute}:00Z")
+    message(conn)
+    state = module.evidence(conn, CHAT, next(module.candidates(conn, CHAT, NOW)))
+    assert [row["id"] for row in state["preceding_messages"]] == [
+        f"bot-{minute}" for minute in range(22, 27)
+    ]
+    assert state["complete"] is False
+
+
+def test_v2_records_keep_their_pending_routes_under_v3(checker, monkeypatch):
+    module, conn = checker
+    message(conn)
+    record = {
+        "label": "cant_tell",
+        "question_version": 2,
+        "pending": True,
+        "review": None,
+        "review_until": None,
+    }
+    module.STATE_PATH.parent.mkdir()
+    module.save_seen(CHAT, {"ask": record})
+    ask = stub(monkeypatch, module, [])
+
+    output, seen = module.check(conn, CHAT, NOW, module.load_seen(CHAT))
+
+    assert output["data"]["messages"][0]["review_reason"] == "cant_tell"
+    assert seen == {"ask": {**record, "pending": False}}
+    ask.assert_not_called()
+
+
+def test_replay_cli_compares_questions_and_reports_unavailable_cases(tmp_path, monkeypatch, capsys):
+    replay = _load("replay_jev", "skills/check-unanswered/scripts/replay-jev.py")
+    assert replay.OLD_QUESTION != replay.checker.QUESTION
+    module = replay.checker
+    results = [
+        ("no_request", 0.51),
+        ("unanswered", 0.94),
+        ("cant_tell", None),
+        ("cant_tell", 0.4),
+        ("no_request", 0.9),
+    ]
+    responses = [
+        json.dumps(
+            {
+                "model": module.MODEL,
+                "answers": {"drop": {"choice": choice, "confidence": confidence}},
+            }
+        ).encode()
+        for choice, confidence in results
+    ]
+    opener = transport(monkeypatch, module, b"")
+    response = opener.open.return_value
+    response.read.side_effect = [*responses, OSError("private provider details")]
+    old_state = {"candidate": {"id": "ask"}}
+    new_state = {**old_state, "preceding_messages": [{"id": "offer"}]}
+    fixture = tmp_path / "cases.jsonl"
+    case = json.dumps({"old_state": old_state, "new_state": new_state})
+    fixture.write_text(f"{case}\n{case}\n{{invalid\n{case}\n")
+    monkeypatch.setattr(replay.sys, "argv", ["replay-jev.py", str(fixture)])
+    monkeypatch.setattr(module, "STATE_PATH", tmp_path / "must-not-be-created" / "seen.json")
+
+    assert replay.main() == 1
+
+    output = capsys.readouterr()
+    assert [json.loads(line) for line in output.out.splitlines()] == [
+        {
+            "line": 1,
+            "old": {"verdict": "no_request", "confidence": 0.51},
+            "new": {"verdict": "unanswered", "confidence": 0.94},
+            "flipped": True,
+        },
+        {
+            "line": 2,
+            "old": {"verdict": "cant_tell", "confidence": None},
+            "new": {"verdict": "cant_tell", "confidence": 0.4},
+            "flipped": False,
+        },
+        {
+            "line": 4,
+            "old": {"verdict": "no_request", "confidence": 0.9},
+            "new": {"verdict": "jev_unavailable", "confidence": None},
+            "flipped": None,
+        },
+    ]
+    assert "invalid case on line 3" in output.err
+    assert "private provider details" not in output.out + output.err
+    assert not module.STATE_PATH.parent.exists()
+    assert fixture.read_text() == f"{case}\n{case}\n{{invalid\n{case}\n"
+    for call, state, question in zip(
+        opener.open.call_args_list,
+        [old_state, new_state] * 3,
+        [replay.OLD_QUESTION, module.QUESTION] * 3,
+        strict=True,
+    ):
+        request = json.loads(call.args[0].data)
+        assert request["state"] == state
+        assert request["questions"]["drop"] == question

@@ -33,11 +33,12 @@ alwaysApply: true
 | Memory update | Query/list the memory store; confirm saved content matches |
 | IPC send | Confirm file at `/workspace/ipc/messages/` with expected payload |
 
-Narrow exception for disposal of a task-owned browser tab.
-
-- Applies only when no authorized authoritative post-close read is available.
-- Preconditions are binding. Read `skills/core-rule-details/references/ground-truth.md` section Task-owned tab disposal before relying on this exception.
-- Every other action and every claim of success requires independent verification.
+- Narrow exception for task-owned tab disposal.
+- Applies when verifying closure of a task-owned tab.
+- Preconditions are binding: read `skills/core-rule-details/references/ground-truth.md` Task-owned tab disposal before relying on either result.
+- For Host-opened task tabs, use `close_task_browser_tab`. Its successful `{"closed":true}` verifies absence.
+- For authorized non-Host tabs, require the pinned-build JSON close receipt.
+- In every other case, verify the intended outcome independently.
 
 ## Stale memory
 

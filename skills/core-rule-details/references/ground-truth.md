@@ -30,11 +30,8 @@ using the verified row's `tN`. Require a successful command exit and JSON
 `success: true`, with `data.closed: true` and `data.closeReceipt` containing
 numeric `version: 1` and `kind: "browser-wide-target-absence"`. Both
 `data.targetId` and `data.closeReceipt.targetId` must exactly match the recorded
-target ID. The agent-browser 0.39.2 producer with the pinned
-`agent-browser-0.39.2-pinned-bootstrap.patch` emits this receipt after an
-affirmative close acknowledgement and a well-formed browser-wide inventory
-from the same connection shows the exact target absent. Verify ownership
-before relying on the receipt for absence.
+target ID. The receipt verifies browser-wide absence of that target.
+See the [agent-browser 0.39.2 producer contract in NanoClaw's pinned bootstrap patch](https://github.com/jbaruch/nanoclaw/blob/7721a4dda367173926ef10baede473dbd08fde50/container/patches/agent-browser-0.39.2-pinned-bootstrap.patch#L964-L984).
 
 A bare `closed: true` from the CLI, a text acknowledgement, a close error
 (including `outcome unverified`), a session-local or filtered list omission, or
@@ -50,9 +47,7 @@ or settlement. Do not rerun the source task to verify cleanup.
 
 The 2026-12-12 live deployment test for
 [NanoClaw #1932](https://github.com/jbaruch/nanoclaw/issues/1932) used
-`nanoclaw-agent:e51f0dfd…` with this patch. CDP `/json/list` confirmed the
-scratch target was absent after closing. The pinned producer reads
-`Target.getTargets` up to twice after `Target.closeTarget` and returns
-`outcome unverified` if readback cannot establish absence.
+`nanoclaw-agent:e51f0dfd…` with this patch and independently confirmed the
+scratch target was absent after closing.
 
 Verify every other action and any claimed outcome independently.

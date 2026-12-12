@@ -40,6 +40,35 @@ def test_rule_details_are_shipped_and_linked(rule, owner):
     assert reference.relative_to(ROOT).as_posix() in rule_text
 
 
+def test_ground_truth_routes_host_opened_tabs_through_host():
+    rule = " ".join((ROOT / "rules/ground-truth.md").read_text().split())
+    assert "For Host-opened task tabs, use `close_task_browser_tab`." in rule
+
+    reference = (ROOT / "skills/core-rule-details/references/ground-truth.md").read_text()
+    host = reference.split("### Host-opened tabs\n", 1)[1].split("\n### ", 1)[0]
+    assert "Call `close_task_browser_tab` once with the exact recorded `targetId`." in host
+    assert "Never retry or fall back to `agent-browser tab close`." in host
+    assert reference.count("`agent-browser --json tab close <tabId>`") == 1
+    non_host = reference.split("### Independently authorized non-Host tabs\n", 1)[1]
+    assert non_host.lstrip().startswith("Run `agent-browser --json tab close <tabId>` once")
+
+
+def test_ground_truth_distinguishes_host_verification_from_cli_acknowledgement():
+    reference = (ROOT / "skills/core-rule-details/references/ground-truth.md").read_text()
+    host, non_host = reference.split("### Independently authorized non-Host tabs\n", 1)
+    host = " ".join(host.split("### Host-opened tabs\n", 1)[1].split())
+    assert 'Host result of `{"closed":true}` is proof' in host
+    assert "Host verified that exact requested target absent" in host
+    assert (
+        "unavailable, refuses, fails, or returns an unknown or unverified outcome, "
+        "record cleanup as unverified" in host
+    )
+    non_host = " ".join(non_host.split("\n### ", 1)[0].split())
+    assert "A bare `closed: true` from the CLI" in non_host
+    assert "missing, malformed, unsupported, or mismatched receipt leaves closure" in non_host
+    assert "Do not retry or issue another close to obtain proof." in non_host
+
+
 SKILL_SCRIPTS = [
     ("check-unanswered", {"check-unanswered.py"}),
     ("current-tz", {"read-current-tz.py"}),

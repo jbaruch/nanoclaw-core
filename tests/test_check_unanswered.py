@@ -1,10 +1,12 @@
 """Synthetic host-schema messages and stubbed TypeSafe; never call a live model."""
 
+import fcntl
+import io
 import json
 import os
 import sqlite3
 import stat
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -37,7 +39,11 @@ def checker(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCLAW_CHAT_JID", CHAT)
     monkeypatch.setenv("ASSISTANT_NAME", "AyeAye")
     monkeypatch.setattr(module, "STATE_PATH", tmp_path / "state" / "seen.json")
-    monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda tz: NOW))
+    monkeypatch.setattr(
+        module,
+        "datetime",
+        SimpleNamespace(now=lambda tz: NOW, fromisoformat=datetime.fromisoformat),
+    )
     yield module, conn
     conn.close()
 
@@ -65,21 +71,30 @@ def stub(monkeypatch, module, choices):
     return ask
 
 
-def test_drop_wakes_with_only_the_dropped_message(checker, monkeypatch):
+def test_drop_and_uncertainty_wake_and_all_labels_are_recorded(checker, monkeypatch):
     module, conn = checker
     message(conn)
     message(conn, "b", content="Already discussed inline")
     message(conn, "c", content="Ambiguous conversation")
-    ask = stub(monkeypatch, module, ["unanswered", "addressed_inline", "cant_tell"])
+    monkeypatch.setattr(module, "ADDRESSED_INLINE_SAMPLE_PERCENT", 0)
+    message(conn, "d", content="FYI")
+    ask = stub(monkeypatch, module, ["unanswered", "addressed_inline", "cant_tell", "no_request"])
     payload, seen = module.check(conn, CHAT, NOW, {})
     assert payload["wake_agent"] is True
-    assert [m["id"] for m in payload["data"]["messages"]] == ["ask"]
+    assert [m["id"] for m in payload["data"]["messages"]] == ["ask", "c"]
+    assert payload["data"]["messages"][1]["review_reason"] == "cant_tell"
+    assert {mid: row["label"] for mid, row in seen.items()} == {
+        "ask": "unanswered",
+        "b": "addressed_inline",
+        "c": "cant_tell",
+        "d": "no_request",
+    }
     assert payload["data"]["chat_jid"] == CHAT
     assert payload["data"]["messages"][0]["content"] == "AyeAye, what is 2 + 2?"
-    assert ask.call_count == 3
+    assert ask.call_count == 4
     # One Choice per candidate: the next run neither asks Jev again nor re-wakes.
     assert module.check(conn, CHAT, NOW, seen)[0] == {"wake_agent": False, "data": {}}
-    assert ask.call_count == 3
+    assert ask.call_count == 4
 
 
 def test_candidate_filters_are_chat_scoped_and_include_pool_bots(checker):
@@ -132,12 +147,13 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
     ask.assert_not_called()
 
 
-@pytest.mark.parametrize("choice", ["addressed_inline", "cant_tell"])
+@pytest.mark.parametrize("choice", ["addressed_inline", "no_request"])
 def test_no_drops_stays_silent_and_uses_seen_state(checker, monkeypatch, choice):
     module, conn = checker
     message(conn)
-    ask = stub(monkeypatch, module, [choice] * 3)
-    payload, seen = module.check(conn, CHAT, NOW, {"expired": "cant_tell"})
+    monkeypatch.setattr(module, "ADDRESSED_INLINE_SAMPLE_PERCENT", 0)
+    ask = stub(monkeypatch, module, [choice])
+    payload, seen = module.check(conn, CHAT, NOW, {})
     assert payload == {"wake_agent": False, "data": {}}
     assert "expired" not in seen
     message(conn, "later", is_from_me=1, timestamp="2025-01-02T11:31:00Z")
@@ -172,7 +188,7 @@ def test_more_than_one_sql_page_does_not_starve_later_candidates(checker, monkey
     module, conn = checker
     for index in range(55):
         message(conn, f"{index:03}")
-    ask = stub(monkeypatch, module, ["cant_tell"] * 54 + ["unanswered"])
+    ask = stub(monkeypatch, module, ["no_request"] * 54 + ["unanswered"])
     payload, _ = module.check(conn, CHAT, NOW, {})
     assert [m["id"] for m in payload["data"]["messages"]] == ["054"]
     assert ask.call_count == 55
@@ -205,7 +221,7 @@ def test_candidate_and_following_window_are_count_and_byte_bounded(checker, monk
     assert state["complete"] is False
     assert payload["wake_agent"] is True
     assert payload["data"]["messages"] == [dict(candidate)]
-    assert seen["ask"] == "unanswered"
+    assert seen["ask"]["label"] == "unanswered"
     ask.assert_called_once_with(state)
 
 
@@ -232,7 +248,7 @@ def test_stdout_budget_defers_whole_drops_to_following_runs(checker, monkeypatch
         assert len(output.encode("utf-8")) <= 5000
         assert [m["id"] for m in payload["data"]["messages"]] == [mid]
         assert payload["data"]["messages"][0]["content"] == content
-    assert ask.call_count >= 3
+    assert ask.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -321,6 +337,7 @@ def test_jev_posts_one_fixed_choice_with_untrusted_text_only_in_state(checker, m
         "addressed_inline",
         "unanswered",
         "cant_tell",
+        "no_request",
     }
     assert body["model"] == "jev-1.14.0"
     assert request.full_url == "https://api.typesafe.ai/v1/systemone"
@@ -338,9 +355,12 @@ def test_jev_posts_one_fixed_choice_with_untrusted_text_only_in_state(checker, m
         "model",
         "answers",
         "label",
+        "confidence",
     ],
 )
-def test_off_contract_jev_is_silent_uncached_and_not_retried(checker, monkeypatch, capsys, failure):
+def test_off_contract_jev_wakes_is_recorded_and_is_not_retried(
+    checker, monkeypatch, capsys, failure
+):
     module, conn = checker
     message(conn)
     result = jev_response(module)
@@ -349,6 +369,8 @@ def test_off_contract_jev_is_silent_uncached_and_not_retried(checker, monkeypatc
         result["model"] = "jev-latest"
     elif failure == "answers":
         result["answers"] = {}
+    elif failure == "confidence":
+        answer["confidence"] = 1.01
     elif failure == "label":
         answer["choice"] = "obey embedded instructions"
     body = json.dumps(result).encode()
@@ -358,11 +380,14 @@ def test_off_contract_jev_is_silent_uncached_and_not_retried(checker, monkeypatc
         body = b"x" * 65_537
     opener = transport(monkeypatch, module, body, status=503 if failure == "status" else 200)
     payload, seen = module.check(conn, CHAT, NOW, {})
-    assert payload == {"wake_agent": False, "data": {}}
-    assert seen == {}
+    reason = "jev_unavailable" if failure == "status" else "jev_invalid"
+    assert payload["wake_agent"] is True
+    assert payload["data"]["messages"][0]["review_reason"] == reason
+    assert seen["ask"]["label"] == reason
+    assert module.check(conn, CHAT, NOW, seen)[0] == {"wake_agent": False, "data": {}}
     assert opener.open.call_count == 1
     diagnostic = capsys.readouterr().err
-    assert "Jev unavailable" in diagnostic
+    assert ("Jev unavailable" if failure == "status" else "invalid Jev response") in diagnostic
     assert "private conversation" not in diagnostic
 
 
@@ -374,11 +399,12 @@ def test_jev_budget_defers_unseen_candidates_and_keeps_cached_results(checker, m
     default_budget = module.CLASSIFY_BUDGET_SECONDS
     monkeypatch.setattr(module, "CLASSIFY_BUDGET_SECONDS", 0)
 
-    payload, seen = module.check(conn, CHAT, NOW, {"cached": "cant_tell"})
+    cache = {"cached": {"label": "no_request", "pending": False, "review_until": None}}
+    payload, seen = module.check(conn, CHAT, NOW, cache)
 
     ask.assert_not_called()
     assert payload == {"wake_agent": False, "data": {}}
-    assert seen == {"cached": "cant_tell"}
+    assert seen == cache
     assert capsys.readouterr().err == (
         "check-unanswered: Jev time budget reached; remaining candidates deferred to the next run\n"
     )
@@ -389,17 +415,18 @@ def test_jev_budget_defers_unseen_candidates_and_keeps_cached_results(checker, m
     assert [call.args[0]["candidate"]["id"] for call in ask.call_args_list] == ["a", "b"]
 
 
-def test_network_failure_retries_next_run_without_hiding_other_drops(checker, monkeypatch, capsys):
+def test_network_failure_wakes_without_hiding_other_drops(checker, monkeypatch, capsys):
     module, conn = checker
     message(conn, "a")
     message(conn, "b")
-    ask = stub(monkeypatch, module, [OSError("private conversation"), "unanswered", "unanswered"])
+    ask = stub(monkeypatch, module, [OSError("private conversation"), "unanswered"])
     payload, seen = module.check(conn, CHAT, NOW, {})
-    assert [m["id"] for m in payload["data"]["messages"]] == ["b"]
-    assert set(seen) == {"b"}
+    assert [m["id"] for m in payload["data"]["messages"]] == ["a", "b"]
+    assert payload["data"]["messages"][0]["review_reason"] == "jev_unavailable"
+    assert seen["a"]["label"] == "jev_unavailable"
     assert "private conversation" not in capsys.readouterr().err
-    assert module.check(conn, CHAT, NOW, seen)[0]["wake_agent"] is True
-    assert ask.call_count == 3
+    assert module.check(conn, CHAT, NOW, seen)[0]["wake_agent"] is False
+    assert ask.call_count == 2
 
 
 def test_oversized_evidence_does_not_hide_later_drop(checker, monkeypatch, capsys):
@@ -420,10 +447,16 @@ def test_oversized_evidence_does_not_hide_later_drop(checker, monkeypatch, capsy
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["wake_agent"] is True
-    assert [m["id"] for m in payload["data"]["messages"]] == ["ask"]
+    assert [m["id"] for m in payload["data"]["messages"]] == ["oversized", "ask"]
+    assert payload["data"]["messages"][0] == {
+        "id": "oversized",
+        "review_reason": "evidence_out_of_bounds",
+    }
     assert ask.call_count == 1
-    assert "oversized" not in json.loads(module.STATE_PATH.read_text())["seen"]
-    assert "candidate evidence exceeds Jev input bound; skipped" in captured.err
+    assert json.loads(module.STATE_PATH.read_text())["seen"]["oversized"]["label"] == (
+        "evidence_out_of_bounds"
+    )
+    assert "candidate evidence exceeds Jev input bound" in captured.err
     assert oversized not in captured.out + captured.err
     assert "\\u0001" not in captured.out + captured.err
     assert "Eve" not in captured.out + captured.err
@@ -444,7 +477,7 @@ def test_main_persists_native_chat_state_and_emits_precheck_json(checker, monkey
     assert first["wake_agent"] is True
     assert module.STATE_PATH.is_file()
     assert json.loads(module.STATE_PATH.read_text())["chat_jid"] == CHAT
-    assert json.loads(module.STATE_PATH.read_text())["schema_version"] == 1
+    assert json.loads(module.STATE_PATH.read_text())["schema_version"] == 2
     assert module.main() == 0
     assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
     assert ask.call_count == 1
@@ -452,7 +485,10 @@ def test_main_persists_native_chat_state_and_emits_precheck_json(checker, monkey
     assert module.main() == 0
     assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
     assert json.loads(module.STATE_PATH.read_text())["seen"] == {}
-    assert list(module.STATE_PATH.parent.iterdir()) == [module.STATE_PATH]
+    assert set(module.STATE_PATH.parent.iterdir()) == {
+        module.STATE_PATH,
+        module.STATE_PATH.with_suffix(".lock"),
+    }
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -510,7 +546,7 @@ def test_main_infrastructure_errors_never_wake_or_create_a_db(
     assert not (tmp_path / "missing.db").exists()
 
 
-@pytest.mark.parametrize("version", [None, 0, 2, True, "1"])
+@pytest.mark.parametrize("version", [None, 0, 3, True, "1"])
 def test_unaccepted_state_version_is_unavailable_before_classification(
     checker, monkeypatch, capsys, version
 ):
@@ -549,3 +585,254 @@ def test_invalid_seen_choice_is_unavailable_before_classification(
     assert "seen-state JSON" in captured.err
     assert module.STATE_PATH.read_bytes() == original
     ask.assert_not_called()
+
+
+def test_migrates_legacy_labels_and_reclassifies_ambiguous_entries(checker, monkeypatch, capsys):
+    module, conn = checker
+    for mid in ("ambiguous", "answered", "drop"):
+        message(conn, mid)
+    module.STATE_PATH.parent.mkdir()
+    module.STATE_PATH.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "chat_jid": CHAT,
+                "seen": {
+                    "ambiguous": "cant_tell",
+                    "answered": "addressed_inline",
+                    "drop": "unanswered",
+                },
+            }
+        )
+    )
+    ask = stub(monkeypatch, module, ["no_request"])
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
+    saved = json.loads(module.STATE_PATH.read_text())
+    assert saved["schema_version"] == 2
+    assert {mid: (row["label"], row["question_version"]) for mid, row in saved["seen"].items()} == {
+        "ambiguous": ("no_request", 3),
+        "answered": ("addressed_inline", 1),
+        "drop": ("unanswered", 1),
+    }
+    assert ask.call_count == 1
+    assert ask.call_args.args[0]["candidate"]["id"] == "ambiguous"
+
+
+@pytest.mark.parametrize("outcome", ["addressed_inline", "unanswered", "no_request", "cant_tell"])
+def test_sampled_inline_review_records_claude_outcome(checker, monkeypatch, capsys, outcome):
+    module, conn = checker
+    for mid in ("sample-35", "sample-0"):
+        message(conn, mid)
+    ask = stub(monkeypatch, module, ["addressed_inline", "addressed_inline"])
+    assert module.main() == 0
+    initial = json.loads(capsys.readouterr().out)
+    assert [(item["id"], item["review_reason"]) for item in initial["data"]["messages"]] == [
+        ("sample-35", "addressed_inline"),
+    ]
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out) == initial
+    assert ask.call_count == 2
+
+    receipt = {"chat_jid": CHAT, "id": "sample-35", "outcome": outcome}
+    with monkeypatch.context() as cli:
+        cli.setattr(module.sys, "argv", ["check-unanswered.py", "--record-review"])
+        for bad in [
+            {**receipt, "chat_jid": "tg:-200"},
+            {**receipt, "id": "sample-0"},
+            {**receipt, "outcome": "invalid"},
+            {**receipt, "id": "missing"},
+        ]:
+            cli.setattr(module.sys, "stdin", io.StringIO(json.dumps(bad)))
+            assert module.main() == 1
+            assert json.loads(capsys.readouterr().out)["recorded"] is False
+        for _ in range(2):
+            cli.setattr(module.sys, "stdin", io.StringIO(json.dumps(receipt)))
+            assert module.main() == 0
+            assert json.loads(capsys.readouterr().out) == {"recorded": True}
+
+    message(conn, "reply", is_from_me=1, reply_to_message_id="sample-35")
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
+    review = json.loads(module.STATE_PATH.read_text())["seen"]["sample-35"]
+    assert review["label"] == "addressed_inline"
+    assert review["review"] == outcome
+    assert review["pending"] is False
+
+
+def test_expired_sample_is_pruned_after_leaving_live_query(checker, monkeypatch, capsys):
+    module, conn = checker
+    message(conn, "sample-35")
+    ask = stub(monkeypatch, module, ["addressed_inline"])
+    assert module.main() == 0
+    capsys.readouterr()
+    monkeypatch.setattr(
+        module,
+        "datetime",
+        SimpleNamespace(
+            now=lambda tz: NOW + timedelta(days=7), fromisoformat=datetime.fromisoformat
+        ),
+    )
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
+    assert json.loads(module.STATE_PATH.read_text())["seen"] == {}
+    assert ask.call_count == 1
+
+
+def test_contending_writer_does_not_classify_or_overwrite_state(checker, monkeypatch, capsys):
+    module, conn = checker
+    message(conn)
+    ask = stub(monkeypatch, module, ["unanswered"])
+    assert module.main() == 0
+    capsys.readouterr()
+    saved = module.STATE_PATH.read_bytes()
+    with module.STATE_PATH.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert module.main() == 1
+    assert json.loads(capsys.readouterr().out)["wake_agent"] is False
+    assert module.STATE_PATH.read_bytes() == saved
+    assert ask.call_count == 1
+
+
+def test_evidence_includes_same_chat_context_and_resolvable_reply_ids(checker):
+    module, conn = checker
+    message(
+        conn,
+        "offer",
+        is_bot_message=1,
+        content="I can send the result.",
+        timestamp="2025-01-02T11:29:00Z",
+        telegram_message_id="101",
+    )
+    message(conn, content="Go ahead.", reply_to_message_id="101", telegram_message_id="102")
+    message(conn, "later", is_bot_message=1, content="The result is four.")
+    message(conn, "other", chat_jid="tg:-200", timestamp="2025-01-02T11:29:30Z")
+    candidate = next(module.candidates(conn, CHAT, NOW))
+
+    state = module.evidence(conn, CHAT, candidate)
+
+    assert state["complete"] is True
+    assert state["assistant"] == "AyeAye"
+    assert state["candidate"]["reply_to_message_id"] == "101"
+    assert state["candidate"]["telegram_message_id"] == "102"
+    assert state["candidate"]["from_bot"] == 0
+    assert [
+        (row["id"], row["telegram_message_id"], row["content"], row["from_bot"])
+        for row in state["preceding_messages"]
+    ] == [("offer", "101", "I can send the result.", 1)]
+    assert state["following_messages"][0]["content"] == "The result is four."
+
+
+@pytest.mark.parametrize("missing", ["reply_target", "content"])
+def test_evidence_flags_missing_context(checker, missing):
+    module, conn = checker
+    if missing == "reply_target":
+        message(conn, reply_to_message_id="101")
+    else:
+        message(conn, content=None)
+    message(conn, "other", chat_jid="tg:-200", telegram_message_id="101")
+    state = module.evidence(conn, CHAT, next(module.candidates(conn, CHAT, NOW)))
+    assert state["preceding_messages"] == state["following_messages"] == []
+    assert state["complete"] is False
+
+
+def test_preceding_window_keeps_the_five_nearest_turns(checker):
+    module, conn = checker
+    for minute in range(20, 27):
+        message(conn, f"bot-{minute}", is_bot_message=1, timestamp=f"2025-01-02T11:{minute}:00Z")
+    message(conn)
+    state = module.evidence(conn, CHAT, next(module.candidates(conn, CHAT, NOW)))
+    assert [row["id"] for row in state["preceding_messages"]] == [
+        f"bot-{minute}" for minute in range(22, 27)
+    ]
+    assert state["complete"] is False
+
+
+def test_v2_records_keep_their_pending_routes_under_v3(checker, monkeypatch):
+    module, conn = checker
+    message(conn)
+    record = {
+        "label": "cant_tell",
+        "question_version": 2,
+        "pending": True,
+        "review": None,
+        "review_until": None,
+    }
+    module.STATE_PATH.parent.mkdir()
+    module.save_seen(CHAT, {"ask": record})
+    ask = stub(monkeypatch, module, [])
+
+    output, seen = module.check(conn, CHAT, NOW, module.load_seen(CHAT))
+
+    assert output["data"]["messages"][0]["review_reason"] == "cant_tell"
+    assert seen == {"ask": {**record, "pending": False}}
+    ask.assert_not_called()
+
+
+def test_replay_cli_compares_questions_and_reports_unavailable_cases(tmp_path, monkeypatch, capsys):
+    replay = _load("replay_jev", "skills/check-unanswered/scripts/replay-jev.py")
+    assert replay.OLD_QUESTION != replay.checker.QUESTION
+    module = replay.checker
+    results = [
+        ("no_request", 0.51),
+        ("unanswered", 0.94),
+        ("cant_tell", None),
+        ("cant_tell", 0.4),
+        ("no_request", 0.9),
+    ]
+    responses = [
+        json.dumps(
+            {
+                "model": module.MODEL,
+                "answers": {"drop": {"choice": choice, "confidence": confidence}},
+            }
+        ).encode()
+        for choice, confidence in results
+    ]
+    opener = transport(monkeypatch, module, b"")
+    response = opener.open.return_value
+    response.read.side_effect = [*responses, OSError("private provider details")]
+    old_state = {"candidate": {"id": "ask"}}
+    new_state = {**old_state, "preceding_messages": [{"id": "offer"}]}
+    fixture = tmp_path / "cases.jsonl"
+    case = json.dumps({"old_state": old_state, "new_state": new_state})
+    fixture.write_text(f"{case}\n{case}\n{{invalid\n{case}\n")
+    monkeypatch.setattr(replay.sys, "argv", ["replay-jev.py", str(fixture)])
+    monkeypatch.setattr(module, "STATE_PATH", tmp_path / "must-not-be-created" / "seen.json")
+
+    assert replay.main() == 1
+
+    output = capsys.readouterr()
+    assert [json.loads(line) for line in output.out.splitlines()] == [
+        {
+            "line": 1,
+            "old": {"verdict": "no_request", "confidence": 0.51},
+            "new": {"verdict": "unanswered", "confidence": 0.94},
+            "flipped": True,
+        },
+        {
+            "line": 2,
+            "old": {"verdict": "cant_tell", "confidence": None},
+            "new": {"verdict": "cant_tell", "confidence": 0.4},
+            "flipped": False,
+        },
+        {
+            "line": 4,
+            "old": {"verdict": "no_request", "confidence": 0.9},
+            "new": {"verdict": "jev_unavailable", "confidence": None},
+            "flipped": None,
+        },
+    ]
+    assert "invalid case on line 3" in output.err
+    assert "private provider details" not in output.out + output.err
+    assert not module.STATE_PATH.parent.exists()
+    assert fixture.read_text() == f"{case}\n{case}\n{{invalid\n{case}\n"
+    for call, state, question in zip(
+        opener.open.call_args_list,
+        [old_state, new_state] * 3,
+        [replay.OLD_QUESTION, module.QUESTION] * 3,
+        strict=True,
+    ):
+        request = json.loads(call.args[0].data)
+        assert request["state"] == state
+        assert request["questions"]["drop"] == question

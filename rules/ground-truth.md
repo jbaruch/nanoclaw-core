@@ -33,11 +33,9 @@ alwaysApply: true
 | Memory update | Query/list the memory store; confirm saved content matches |
 | IPC send | Confirm file at `/workspace/ipc/messages/` with expected payload |
 
-Narrow exception for disposal of a task-owned browser tab.
-
-- Applies only when no authorized authoritative post-close read is available.
-- Preconditions are binding. Read `skills/core-rule-details/references/ground-truth.md` section Task-owned tab disposal before relying on this exception.
-- Every other action and every claim of success requires independent verification.
+For task-owned tab disposal, a qualifying pinned-build JSON close receipt proves
+absence. Follow the binding preconditions and unverified-outcome handling in
+`skills/core-rule-details/references/ground-truth.md` (Task-owned tab disposal).
 
 ## Stale memory
 

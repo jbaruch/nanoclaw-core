@@ -2,7 +2,8 @@
 
 ## 0.1.182
 
-- Accept a matching JSON close receipt from the pinned agent-browser 0.39.2 build as proof of task-owned tab absence.
+- Close Host-opened task tabs through `close_task_browser_tab` and accept its verified `{"closed":true}` result.
+- For authorized non-Host tabs, accept a matching JSON close receipt from the pinned agent-browser 0.39.2 build as proof of task-owned tab absence.
 
 ## 0.1.181 — 2026-12-07
 

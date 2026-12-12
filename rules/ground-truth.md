@@ -33,9 +33,10 @@ alwaysApply: true
 | Memory update | Query/list the memory store; confirm saved content matches |
 | IPC send | Confirm file at `/workspace/ipc/messages/` with expected payload |
 
-For task-owned tab disposal, a qualifying pinned-build JSON close receipt proves
-absence. Follow the binding preconditions and unverified-outcome handling in
-`skills/core-rule-details/references/ground-truth.md` (Task-owned tab disposal).
+For Host-opened task tabs, use `close_task_browser_tab`. Its successful
+`{"closed":true}` verifies absence. For authorized non-Host tabs, require the
+pinned-build JSON close receipt. Follow the route and failure handling in
+`skills/core-rule-details/references/ground-truth.md`.
 
 ## Stale memory
 

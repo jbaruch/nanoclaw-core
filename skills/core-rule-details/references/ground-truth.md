@@ -10,29 +10,43 @@ matches the intent.
 
 ## Task-owned tab disposal
 
-1. Before closing, verify that the exact recorded target belongs to the current
-   task in the same pinned session. Leave shared or uncertain targets and tabs
-   needed for handoff untouched. A recorded initial blank must still be
-   `about:blank`.
-2. Close that exact target once using `agent-browser --json tab close`. Verify closure with
-   an existing authorized authoritative post-close read or a successful close
-   result from agent-browser 0.39.2 with the pinned
-   `agent-browser-0.39.2-pinned-bootstrap.patch`. For the JSON route, require
-   `closed: true` and a `closeReceipt` containing numeric `version: 1`,
-   `kind: "browser-wide-target-absence"`, and a `targetId` that exactly matches
-   both the requested target ID and the result's `targetId`. The producer emits
-   this receipt only after an affirmative close acknowledgement and a
-   well-formed browser-wide inventory from the same connection shows the exact
-   target is absent. The receipt proves absence, not ownership.
-3. A bare text acknowledgement, bare `closed: true`, close error (including
-   `outcome unverified`), or omission from a session-local or filtered list
-   leaves absence unverified. A missing, malformed, unsupported, or mismatched
-   receipt leaves absence unverified too. If no authoritative
-   read establishes absence and there is no qualifying receipt, record the
-   exact target ID and a safe reason internally as unverified. Report it if the
-   owner needs to act or asked about cleanup. Do not repeat the close or rerun
-   the source task to verify cleanup. Cleanup does not change source coverage,
-   cursor advancement, or settlement.
+Before closing, verify ownership and find exactly one fresh `tab list --json`
+row with the recorded `targetId` in the same pinned session. Leave shared or
+uncertain targets and tabs needed for handoff untouched. A recorded initial
+blank must still be `about:blank`.
+
+### Host-opened tabs
+
+Call `close_task_browser_tab` once with the exact recorded `targetId`. A
+successful Host result of `{"closed":true}` is proof that the Host verified that
+exact requested target absent. If the tool is unavailable, refuses, fails, or
+returns an unknown or unverified outcome, record cleanup as unverified.
+Never retry or fall back to `agent-browser tab close`.
+
+### Independently authorized non-Host tabs
+
+Run `agent-browser --json tab close <tabId>` once in the same pinned session
+using the verified row's `tN`. Require a successful command exit and JSON
+`success: true`, with `data.closed: true` and `data.closeReceipt` containing
+numeric `version: 1` and `kind: "browser-wide-target-absence"`. Both
+`data.targetId` and `data.closeReceipt.targetId` must exactly match the recorded
+target ID. The agent-browser 0.39.2 producer with the pinned
+`agent-browser-0.39.2-pinned-bootstrap.patch` emits this receipt after an
+affirmative close acknowledgement and a well-formed browser-wide inventory
+from the same connection shows the exact target absent. Verify ownership
+before relying on the receipt for absence.
+
+A bare `closed: true` from the CLI, a text acknowledgement, a close error
+(including `outcome unverified`), a session-local or filtered list omission, or
+a missing, malformed, unsupported, or mismatched receipt leaves closure
+unverified. Do not retry or issue another close to obtain proof.
+
+### Cleanup reporting
+
+For either route, if cleanup is skipped or unverified, record the exact target
+ID and a safe reason internally. Report it if the owner needs to act or asked
+about cleanup. Cleanup does not change source coverage, cursor advancement,
+or settlement. Do not rerun the source task to verify cleanup.
 
 The 2026-12-12 live deployment test for
 [NanoClaw #1932](https://github.com/jbaruch/nanoclaw/issues/1932) used

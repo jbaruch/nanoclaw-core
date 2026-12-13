@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Compare recorded v2 and v3 evidence without running the cadence."""
+"""Export a question version for coding-policy's Jev replay."""
 
 import argparse
-import http.client
 import importlib.util
 import json
 import sys
@@ -46,59 +45,27 @@ OLD_QUESTION = {
 }
 
 
-def verdict(state, question):
-    try:
-        return checker.ask_jev(state, question)
-    except (ValueError, RecursionError):
-        return {"verdict": "jev_invalid", "confidence": None}
-    except (OSError, http.client.HTTPException):
-        return {"verdict": "jev_unavailable", "confidence": None}
-
-
-def replay(path):
-    failed = False
-    with path.open(encoding="utf-8") as cases:
-        for line_number, line in enumerate(cases, 1):
-            try:
-                case = json.loads(line)
-                if not isinstance(case, dict) or not all(
-                    isinstance(case.get(key), dict)
-                    and len(checker.encoded(case[key])) <= checker.MAX_STATE_BYTES
-                    for key in ("old_state", "new_state")
-                ):
-                    raise ValueError("Invalid replay case")
-            except (ValueError, RecursionError):
-                print(f"replay-jev: invalid case on line {line_number}", file=sys.stderr)
-                failed = True
-                continue
-            old = verdict(case["old_state"], OLD_QUESTION)
-            new = verdict(case["new_state"], checker.QUESTION)
-            comparable = (
-                old["verdict"] in OLD_QUESTION["criteria"]
-                and new["verdict"] in checker.QUESTION["criteria"]
-            )
-            failed |= not comparable
-            print(
-                json.dumps(
-                    {
-                        "line": line_number,
-                        "old": old,
-                        "new": new,
-                        "flipped": old["verdict"] != new["verdict"] if comparable else None,
-                    }
-                )
-            )
-    return int(failed)
+# https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#replay-and-audit
+def version_document(current):
+    question = checker.QUESTION if current else OLD_QUESTION
+    doc = {
+        "model": checker.MODEL,
+        "question": question,
+        "actions": {
+            option: "silent" if option in checker.SILENT_CHOICES else "claude"
+            for option in question["criteria"]
+        },
+    }
+    if current:
+        doc["min_confidence"] = checker.MIN_SILENT_CONFIDENCE
+    return doc
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("jsonl", type=Path)
-    try:
-        return replay(parser.parse_args().jsonl)
-    except (OSError, UnicodeError) as exc:
-        print(f"replay-jev: cannot read input ({type(exc).__name__})", file=sys.stderr)
-        return 1
+    parser.add_argument("--version", required=True, choices=("previous", "current"))
+    print(json.dumps(version_document(parser.parse_args().version == "current")))
+    return 0
 
 
 if __name__ == "__main__":

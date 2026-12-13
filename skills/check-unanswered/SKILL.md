@@ -83,7 +83,10 @@ skill_file="/absolute/path/to/loaded/SKILL.md"
 python3 "${skill_file%/*}/scripts/check-unanswered.py" --record-review
 ```
 
-Exit 0 with `{"recorded":true}` confirms the receipt. On exit 1, inspect the
-diagnostic and leave that candidate for a later cadence.
+Exit 0 with `{"recorded":true}` confirms the receipt. Allow the command's
+`RECEIPT_LOCK_WAIT_SECONDS` for a concurrent writer to finish. If it still
+reports a busy state, retry the identical receipt in this turn without
+resending the reply. For other exit 1 diagnostics, inspect the receipt and
+state error.
 
 Do not report the sweep or post a summary. Finish here.

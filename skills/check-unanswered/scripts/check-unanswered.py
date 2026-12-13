@@ -30,7 +30,10 @@ MODEL = "jev-1.14.0"
 # Only confident no_request and unsampled confident addressed_inline stay silent.
 # Claude reviews all other results, including 5% of confident addressed_inline.
 QUESTION_VERSION = 3
+# The owner requires an explicit confidence floor before Jev may suppress a request.
+# https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#cutoffs
 MIN_SILENT_CONFIDENCE = 0.70
+SILENT_CHOICES = {"no_request", "addressed_inline"}
 ADDRESSED_INLINE_SAMPLE_PERCENT = 5
 REVIEW_RETENTION = timedelta(days=7)
 REVIEW_OUTCOMES = {"addressed_inline", "unanswered", "no_request", "cant_tell"}
@@ -83,6 +86,9 @@ MAX_STATE_BYTES = 16_384
 MAX_OUTPUT_BYTES = 25_000
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
+# Let a concurrent sweep use its full classification budget, last request and DB wait.
+RECEIPT_LOCK_WAIT_SECONDS = 150
+RECEIPT_LOCK_POLL_SECONDS = 0.25
 # The default session answers without a progress reaction, often over several
 # minutes. Leave its turn alone; a real drop is still recovered within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
@@ -256,7 +262,7 @@ def ask_jev(state, question):
 def classify(state):
     result = ask_jev(state, QUESTION)
     label, confidence = result["verdict"], result["confidence"]
-    if label in {"no_request", "addressed_inline"} and (
+    if label in SILENT_CHOICES and (
         confidence is None or confidence < MIN_SILENT_CONFIDENCE
     ):
         return "jev_low_confidence"
@@ -296,7 +302,7 @@ def disposition(conn, chat, candidate, now):
     return {
         "label": label,
         "question_version": QUESTION_VERSION,
-        "pending": label not in {"no_request", "addressed_inline"} or review is not None,
+        "pending": label not in SILENT_CHOICES or review is not None,
         "review": review,
         "review_until": (now + REVIEW_RETENTION).isoformat() if review else None,
     }
@@ -415,7 +421,8 @@ def load_seen(chat):
     if version == 1 and all(
         isinstance(label, str) and label in LEGACY_CHOICES for label in seen.values()
     ):
-        # v1 cant_tell cannot distinguish no request from genuine uncertainty.
+        # Only the legacy Claude handoff is definitive. Other v1 labels
+        # either conflated uncertainty and no request or predate the silence floor.
         return {
             mid: {
                 "label": label,
@@ -425,10 +432,21 @@ def load_seen(chat):
                 "review_until": None,
             }
             for mid, label in seen.items()
-            if label != "cant_tell"
+            if label == "unanswered"
         }
     if version == 2 and all(valid_record(record) for record in seen.values()):
-        return seen
+        # Also recover old records that were already migrated, as well as
+        # pre-floor v2 silence. Retain pending handoffs and sampled reviews.
+        return {
+            mid: record
+            for mid, record in seen.items()
+            if not (
+                record["question_version"] < QUESTION_VERSION
+                and record["label"] in SILENT_CHOICES
+                and record["review"] is None
+                and not record["pending"]
+            )
+        }
     raise ValueError("Invalid seen-state")
 
 
@@ -465,18 +483,31 @@ def record_review(seen, chat, now, receipt):
     seen[mid] = {**record, "review": outcome, "pending": False}
 
 
+def acquire_state_lock(lock, review_mode):
+    deadline = time.monotonic() + RECEIPT_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if not review_mode or remaining <= 0:
+                raise
+            time.sleep(min(RECEIPT_LOCK_POLL_SECONDS, remaining))
+
+
 def main():
     review_mode = sys.argv[1:] == ["--record-review"]
     try:
         chat = os.environ.get("NANOCLAW_CHAT_JID")
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
-        now = datetime.now(timezone.utc)
         STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         STATE_PATH.parent.chmod(0o700)
         # A stable lock serializes both writers across atomic state replacements.
         with STATE_PATH.with_suffix(".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire_state_lock(lock, review_mode)
+            now = datetime.now(timezone.utc)
             seen = load_seen(chat)
             if review_mode:
                 raw_receipt = sys.stdin.read(MAX_OUTPUT_BYTES + 1)

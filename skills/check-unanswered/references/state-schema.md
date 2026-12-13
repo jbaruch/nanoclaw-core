@@ -13,20 +13,21 @@ object keyed by message ID. Each entry carries these fields.
 | `review` | Null for unsampled candidates, `pending` for an outstanding sample, or Claude's recorded Choice label |
 | `review_until` | ISO timestamp for expiration of a sampled record, null for other entries |
 
-The script alone migrates version 1 records. It keeps definitive old verdicts
-and reclassifies live legacy `cant_tell` candidates under the current question.
-The legacy label combined two meanings. Existing records in schema version 2
-retain their labels, pending routes, and reviews. See `QUESTION_VERSION` and
-`load_seen` in the precheck script.
+The script alone migrates version 1 records. It retains prior Claude
+handoffs. Live candidates with legacy ambiguous labels or silence decisions
+that predate the confidence gate are eligible for reclassification. Existing
+pending routes and sampled reviews are preserved. See `QUESTION_VERSION`
+and `load_seen` in the precheck script.
 Invalid state, unsupported versions, or another chat's state exit 1 without
 rewriting the file. A missing file means no previous results.
 
 The directory is private (mode `0700`). Atomic replacements keep the state
 file at mode `0600`. The precheck and review receipt command share an
-exclusive `seen.lock` file. A busy writer returns an unavailable result.
+exclusive `seen.lock` file. A sweep returns an unavailable result if the lock
+is busy. Review receipts retry the lock within `RECEIPT_LOCK_WAIT_SECONDS`.
 
 Every evaluated candidate records one label. Only `no_request` and unsampled
-`addressed_inline` at confidence 0.70 or higher stay silent. `unanswered` and
+`addressed_inline` that pass `MIN_SILENT_CONFIDENCE` stay silent. `unanswered` and
 `cant_tell` go to Claude once, as do the fallback reasons `jev_low_confidence`
 (a missing or below-threshold score on a verdict that could stay silent),
 `jev_invalid`, `jev_unavailable`, and `evidence_out_of_bounds`. Diagnostics
@@ -34,8 +35,8 @@ omit provider bodies and message text. Time-budget deferrals haven't received
 a verdict yet.
 A verdict deferred by the output bound stays pending without another Jev call.
 
-The precheck selects a deterministic 5% sample of confident
-`addressed_inline` verdicts. A sampled candidate can be reoffered
+The precheck selects a deterministic sample of confident
+`addressed_inline` verdicts using `ADDRESSED_INLINE_SAMPLE_PERCENT`. A sampled candidate can be reoffered
 while it remains live and its review is pending. The receipt command accepts
 a matching known sample in the current chat, and identical receipts are
 idempotent. The skill submits an `unanswered` receipt only after the send
@@ -80,23 +81,25 @@ the precheck script for input bounds. A false `complete` flag means some
 evidence was missing or clipped. Missing reply metadata on an ordinary
 unthreaded message is valid.
 
-Run the operator replay from the checkout:
+Run the operator replay from the checkout with the installed
+coding-policy Jev skill (see its [Replay and Audit contract](https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#replay-and-audit)).
+Use a trusted absolute path to that skill directory.
 
 ```bash
-python3 skills/check-unanswered/scripts/replay-jev.py recorded-cases.jsonl
+python3 skills/check-unanswered/scripts/replay-jev.py --version previous > old.json
+python3 skills/check-unanswered/scripts/replay-jev.py --version current > new.json
+python3 "${jev_skill_dir}/jev-replay.py" --old old.json --new new.json --cases recorded-cases.jsonl
 ```
 
-Each input line is an object with `old_state` and `new_state` holding the
-previous and current bounded Jev state objects for the same case and
-observation time. A previous-state record alone lacks the added context.
-Use approved recordings with both snapshots. Replay sends both to TypeSafe
-through the same OneCLI route used by the precheck. It reads only the input
-file and does not run the cadence, change seen-state, send messages, or wake
-Claude.
+Each case has an `id` and paired `old_state` and `new_state` objects for the
+same observation. Use approved recordings that contain both bounded snapshots.
+The provider replay calls TypeSafe without running the cadence or sending
+messages. Exit 0 means every case was compared. Exit 1 reports unavailable
+answers, and exit 2 reports an input error. Resolve incomplete comparisons
+before rollout and review every reported flip.
 
-Each output line includes the 1-based input `line`, `old` and `new` objects
-with `verdict` and `confidence`, and `flipped`. A missing provider confidence
-is JSON null. A failed verdict reports its fallback reason with null
-confidence and null `flipped`. Exit 0 means all comparisons succeeded.
-Exit 1 means at least one input line or comparison failed, or the file
-could not be read. Malformed lines receive a diagnostic on stderr.
+The provider reports `low_confidence` for any choice below the floor. This
+means Claude review for silence choices. Choices already routed to Claude
+still go to Claude. For a confident `addressed_inline` result, apply
+`sampled(chat, message_id)` to the recording's chat and native message ID
+to check whether the silent route also wakes Claude for a sample.

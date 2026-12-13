@@ -632,7 +632,7 @@ def test_invalid_seen_choice_is_unavailable_before_classification(
     ask.assert_not_called()
 
 
-def test_migrates_legacy_labels_and_reclassifies_ambiguous_entries(checker, monkeypatch, capsys):
+def test_migrates_legacy_labels_and_reclassifies_old_silence(checker, monkeypatch, capsys):
     module, conn = checker
     for mid in ("ambiguous", "answered", "drop"):
         message(conn, mid)
@@ -650,18 +650,32 @@ def test_migrates_legacy_labels_and_reclassifies_ambiguous_entries(checker, monk
             }
         )
     )
-    ask = stub(monkeypatch, module, ["no_request"])
+    ask = Mock(
+        side_effect=[
+            {"verdict": "no_request", "confidence": 0.90},
+            {"verdict": "addressed_inline", "confidence": 0.69},
+        ]
+    )
+    monkeypatch.setattr(module, "ask_jev", ask)
     assert module.main() == 0
-    assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
+    payload = json.loads(capsys.readouterr().out)
+    assert [(m["id"], m["review_reason"]) for m in payload["data"]["messages"]] == [
+        ("answered", "jev_low_confidence"),
+    ]
     saved = json.loads(module.STATE_PATH.read_text())
     assert saved["schema_version"] == 2
     assert {mid: (row["label"], row["question_version"]) for mid, row in saved["seen"].items()} == {
         "ambiguous": ("no_request", 3),
-        "answered": ("addressed_inline", 1),
+        "answered": ("jev_low_confidence", 3),
         "drop": ("unanswered", 1),
     }
-    assert ask.call_count == 1
-    assert ask.call_args.args[0]["candidate"]["id"] == "ambiguous"
+    assert [call.args[0]["candidate"]["id"] for call in ask.call_args_list] == [
+        "ambiguous",
+        "answered",
+    ]
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
+    assert ask.call_count == 2
 
 
 @pytest.mark.parametrize("outcome", ["addressed_inline", "unanswered", "no_request", "cant_tell"])
@@ -821,70 +835,88 @@ def test_v2_records_keep_their_pending_routes_under_v3(checker, monkeypatch):
     ask.assert_not_called()
 
 
-def test_replay_cli_compares_questions_and_reports_unavailable_cases(tmp_path, monkeypatch, capsys):
-    replay = _load("replay_jev", "skills/check-unanswered/scripts/replay-jev.py")
-    assert replay.OLD_QUESTION != replay.checker.QUESTION
-    module = replay.checker
-    results = [
-        ("no_request", 0.51),
-        ("unanswered", 0.94),
-        ("cant_tell", None),
-        ("cant_tell", 0.4),
-        ("no_request", 0.9),
-    ]
-    responses = [
-        json.dumps(
-            {
-                "model": module.MODEL,
-                "answers": {"drop": {"choice": choice, "confidence": confidence}},
-            }
-        ).encode()
-        for choice, confidence in results
-    ]
-    opener = transport(monkeypatch, module, b"")
-    response = opener.open.return_value
-    response.read.side_effect = [*responses, OSError("private provider details")]
-    old_state = {"candidate": {"id": "ask"}}
-    new_state = {**old_state, "preceding_messages": [{"id": "offer"}]}
-    fixture = tmp_path / "cases.jsonl"
-    case = json.dumps({"old_state": old_state, "new_state": new_state})
-    fixture.write_text(f"{case}\n{case}\n{{invalid\n{case}\n")
-    monkeypatch.setattr(replay.sys, "argv", ["replay-jev.py", str(fixture)])
-    monkeypatch.setattr(module, "STATE_PATH", tmp_path / "must-not-be-created" / "seen.json")
+@pytest.mark.parametrize(
+    "label,version", [("addressed_inline", 1), ("addressed_inline", 2), ("no_request", 2)]
+)
+def test_state_already_migrated_before_floor_does_not_suppress_candidate(
+    checker, monkeypatch, label, version
+):
+    module, conn = checker
+    message(conn)
+    prior = {
+        "label": label,
+        "question_version": version,
+        "pending": False,
+        "review": None,
+        "review_until": None,
+    }
+    module.STATE_PATH.parent.mkdir()
+    module.save_seen(CHAT, {"ask": prior})
+    ask = stub(monkeypatch, module, ["unanswered"])
 
-    assert replay.main() == 1
+    output, seen = module.check(conn, CHAT, NOW, module.load_seen(CHAT))
 
-    output = capsys.readouterr()
-    assert [json.loads(line) for line in output.out.splitlines()] == [
-        {
-            "line": 1,
-            "old": {"verdict": "no_request", "confidence": 0.51},
-            "new": {"verdict": "unanswered", "confidence": 0.94},
-            "flipped": True,
+    assert output["data"]["messages"][0]["id"] == "ask"
+    assert seen["ask"]["label"] == "unanswered"
+    ask.assert_called_once()
+
+
+@pytest.mark.parametrize("releases", [True, False])
+def test_receipt_retries_after_delivery_excludes_candidate(checker, monkeypatch, capsys, releases):
+    module, conn = checker
+    message(conn, "sample-35")
+    ask = stub(monkeypatch, module, ["addressed_inline"])
+    assert module.main() == 0
+    capsys.readouterr()
+    message(conn, "reply", is_from_me=1, reply_to_message_id="sample-35")
+    assert list(module.candidates(conn, CHAT, NOW)) == []
+    receipt = {"chat_jid": CHAT, "id": "sample-35", "outcome": "unanswered"}
+    with module.STATE_PATH.with_suffix(".lock").open("a") as sweep_lock:
+        fcntl.flock(sweep_lock, fcntl.LOCK_EX)
+        clock = 0.0
+
+        def pause(duration):
+            nonlocal clock
+            clock += duration
+            if releases:
+                fcntl.flock(sweep_lock, fcntl.LOCK_UN)
+
+        monkeypatch.setattr(module.time, "monotonic", lambda: clock)
+        monkeypatch.setattr(module.time, "sleep", pause)
+        with monkeypatch.context() as cli:
+            cli.setattr(module.sys, "argv", ["check-unanswered.py", "--record-review"])
+            cli.setattr(module.sys, "stdin", io.StringIO(json.dumps(receipt)))
+            assert module.main() == (0 if releases else 1)
+        assert clock == (
+            module.RECEIPT_LOCK_POLL_SECONDS if releases else module.RECEIPT_LOCK_WAIT_SECONDS
+        )
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["recorded"] is releases
+    if not releases:
+        assert "state is busy" in captured.err
+    saved = module.load_seen(CHAT)["sample-35"]
+    assert saved["review"] == ("unanswered" if releases else "pending")
+    assert saved["pending"] is not releases
+    ask.assert_called_once()
+
+
+@pytest.mark.parametrize("version", ["previous", "current"])
+def test_exports_standard_replay_document(version, monkeypatch, capsys):
+    exporter = _load("replay_jev", "skills/check-unanswered/scripts/replay-jev.py")
+    module = exporter.checker
+    monkeypatch.setattr(exporter.sys, "argv", ["replay-jev.py", "--version", version])
+    monkeypatch.setattr(module, "ask_jev", Mock(side_effect=AssertionError("No live calls")))
+    assert exporter.main() == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document == {
+        "model": module.MODEL,
+        "question": exporter.OLD_QUESTION if version == "previous" else module.QUESTION,
+        "actions": {
+            "no_request": "silent",
+            "addressed_inline": "silent",
+            "unanswered": "claude",
+            "cant_tell": "claude",
         },
-        {
-            "line": 2,
-            "old": {"verdict": "cant_tell", "confidence": None},
-            "new": {"verdict": "cant_tell", "confidence": 0.4},
-            "flipped": False,
-        },
-        {
-            "line": 4,
-            "old": {"verdict": "no_request", "confidence": 0.9},
-            "new": {"verdict": "jev_unavailable", "confidence": None},
-            "flipped": None,
-        },
-    ]
-    assert "invalid case on line 3" in output.err
-    assert "private provider details" not in output.out + output.err
-    assert not module.STATE_PATH.parent.exists()
-    assert fixture.read_text() == f"{case}\n{case}\n{{invalid\n{case}\n"
-    for call, state, question in zip(
-        opener.open.call_args_list,
-        [old_state, new_state] * 3,
-        [replay.OLD_QUESTION, module.QUESTION] * 3,
-        strict=True,
-    ):
-        request = json.loads(call.args[0].data)
-        assert request["state"] == state
-        assert request["questions"]["drop"] == question
+        **({"min_confidence": 0.70} if version == "current" else {}),
+    }

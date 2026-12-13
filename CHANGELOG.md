@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.185 — 2026-12-12
+
+- Merge: CI green; both bots APPROVED at a8c68cc; independent Factory reviews clean (blockers fixed: host-tab close route, duplicate artifact id, narrow-exception form). Refs jbaruch/nanoclaw#1932. (#164)
+
 ## 0.1.184 — 2026-12-11
 
 - Merge: CI green; Claude review APPROVED at 76a4f28a (missing reference blocker fixed). Agent image Python 3.13, so datetime.UTC is fine. Critical #1917 part 2. (#163)

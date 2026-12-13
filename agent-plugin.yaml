@@ -28,7 +28,7 @@ artifacts:
       path: rules/language-matching.md
       activation:
         mode: always
-    - id: open-work
+    - id: open-work-rule
       path: rules/open-work.md
       activation:
         mode: always

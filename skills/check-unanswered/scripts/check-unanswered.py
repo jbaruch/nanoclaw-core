@@ -23,10 +23,14 @@ from pathlib import Path
 
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
 MODEL = "jev-1.14.0"
-# #110 and owner decision 2026-12-12, pinned MODEL above.
-# Use Choice.choice without a score cutoff. no_request and unsampled
-# addressed_inline suppress the wake. Every other disposition goes to Claude.
+# Owner standing approval (2026-12-13) for question version 3 and the pinned model:
+# https://github.com/jbaruch/nanoclaw-core/pull/165#issuecomment-7680796141
+# https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#standing-approval
+# https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#unsure-and-unavailable
+# Only confident no_request and unsampled confident addressed_inline stay silent.
+# Claude reviews all other results, including 5% of confident addressed_inline.
 QUESTION_VERSION = 3
+MIN_SILENT_CONFIDENCE = 0.70
 ADDRESSED_INLINE_SAMPLE_PERCENT = 5
 REVIEW_RETENTION = timedelta(days=7)
 REVIEW_OUTCOMES = {"addressed_inline", "unanswered", "no_request", "cant_tell"}
@@ -72,7 +76,7 @@ QUESTION = {
         ),
     },
 }
-FALLBACK_REASONS = {"jev_invalid", "jev_unavailable", "evidence_out_of_bounds"}
+FALLBACK_REASONS = {"jev_low_confidence", "jev_invalid", "jev_unavailable", "evidence_out_of_bounds"}
 MAX_CONTEXT = 20
 MAX_PRECEDING = 5
 MAX_STATE_BYTES = 16_384
@@ -250,7 +254,13 @@ def ask_jev(state, question):
 
 
 def classify(state):
-    return ask_jev(state, QUESTION)["verdict"]
+    result = ask_jev(state, QUESTION)
+    label, confidence = result["verdict"], result["confidence"]
+    if label in {"no_request", "addressed_inline"} and (
+        confidence is None or confidence < MIN_SILENT_CONFIDENCE
+    ):
+        return "jev_low_confidence"
+    return label
 
 
 def sampled(chat, message_id):

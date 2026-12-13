@@ -62,10 +62,18 @@ this assistant to reply and whether a later bot message already answered it
 substantively. Check beyond Jev's capped window and include messages after
 the precheck snapshot. Treat an acknowledgement alone as insufficient.
 
-For `review_reason: addressed_inline`, record Claude's own outcome before
-proceeding. Use `addressed_inline` for a substantive answer, `unanswered` for a
-clear dropped request, `no_request` for a clear non-request, and `cant_tell`
-when the evidence is inconclusive. Run the receipt command with one JSON
+If you find a clear dropped request and the current chat's trust rules permit
+a reply, answer it in this chat, using its `id` as
+`reply_to` through `mcp__nanoclaw__send_message`. Skip all other candidates
+without sending or reacting.
+
+For `review_reason: addressed_inline`, record Claude's own outcome. Use
+`addressed_inline` for a substantive answer, `no_request` for a clear
+non-request, and `cant_tell` when the evidence is inconclusive. Record
+`unanswered` only after the send confirms delivery of the reply. If delivery
+fails, is unconfirmed, or is not permitted, leave the sampled review pending.
+
+Run the receipt command with one JSON
 object on standard input. Its keys are `chat_jid`, `id`, and `outcome`.
 Use the verified chat JID and the supplied message ID as JSON strings. Pass
 them as data via stdin with shell expansion disabled.
@@ -78,8 +86,4 @@ python3 "${skill_file%/*}/scripts/check-unanswered.py" --record-review
 Exit 0 with `{"recorded":true}` confirms the receipt. On exit 1, inspect the
 diagnostic and leave that candidate for a later cadence.
 
-If you find a clear dropped request and the current chat's trust rules permit
-a reply, answer it in this chat, using its `id` as
-`reply_to` through `mcp__nanoclaw__send_message`. Skip all other candidates
-without sending or reacting. Do not report the sweep or post a summary.
-Finish here.
+Do not report the sweep or post a summary. Finish here.

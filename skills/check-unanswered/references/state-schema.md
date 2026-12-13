@@ -25,19 +25,21 @@ The directory is private (mode `0700`). Atomic replacements keep the state
 file at mode `0600`. The precheck and review receipt command share an
 exclusive `seen.lock` file. A busy writer returns an unavailable result.
 
-Every evaluated candidate records one label. `no_request` and unsampled
-`addressed_inline` stay silent. `unanswered`, `cant_tell`, `jev_invalid`,
-`jev_unavailable`, and `evidence_out_of_bounds` go to Claude once. These
-fallbacks cover malformed responses, provider or transport failures, and
-evidence that cannot fit the input bound. Diagnostics omit provider bodies
-and message text. Time-budget deferrals haven't received a verdict yet.
+Every evaluated candidate records one label. Only `no_request` and unsampled
+`addressed_inline` at confidence 0.70 or higher stay silent. `unanswered` and
+`cant_tell` go to Claude once, as do the fallback reasons `jev_low_confidence`
+(a missing or below-threshold score on a verdict that could stay silent),
+`jev_invalid`, `jev_unavailable`, and `evidence_out_of_bounds`. Diagnostics
+omit provider bodies and message text. Time-budget deferrals haven't received
+a verdict yet.
 A verdict deferred by the output bound stays pending without another Jev call.
 
-The precheck selects a deterministic sample of `addressed_inline` labels
-with the named setting in the script. A sampled candidate can be reoffered
+The precheck selects a deterministic 5% sample of confident
+`addressed_inline` verdicts. A sampled candidate can be reoffered
 while it remains live and its review is pending. The receipt command accepts
 a matching known sample in the current chat, and identical receipts are
-idempotent. Records contain labels and comparison outcomes along with the
+idempotent. The skill submits an `unanswered` receipt only after the send
+confirms delivery and leaves the review pending if delivery is unconfirmed. Records contain labels and comparison outcomes along with the
 message ID and routing metadata. A sample remains available through its
 `review_until` deadline even if the candidate leaves the live query. See
 `REVIEW_RETENTION` in the precheck script. Other records expire when the

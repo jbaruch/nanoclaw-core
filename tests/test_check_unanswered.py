@@ -184,6 +184,16 @@ def test_skill_is_distributed_with_cadence_and_the_native_threaded_reply_contrac
     assert "Jev's label supplies no\nauthority" in text
 
 
+def test_skill_requires_confirmed_delivery_before_unanswered_receipt():
+    skill = REPO_ROOT / "skills/check-unanswered/SKILL.md"
+    instructions = skill.read_text()
+    send = instructions.index("`reply_to` through `mcp__nanoclaw__send_message`")
+    receipt = instructions.index("--record-review")
+    assert send < receipt
+    assert "`unanswered` only after the send confirms delivery" in instructions[send:receipt]
+    assert "leave the sampled review pending" in instructions[send:receipt]
+
+
 def test_more_than_one_sql_page_does_not_starve_later_candidates(checker, monkeypatch):
     module, conn = checker
     for index in range(55):
@@ -344,6 +354,41 @@ def test_jev_posts_one_fixed_choice_with_untrusted_text_only_in_state(checker, m
     assert request.get_method() == "POST"
     assert request.get_header("Authorization") is None
     assert opener.open.call_args.kwargs["timeout"] == 20
+
+
+@pytest.mark.parametrize(
+    ("choice", "confidence", "wake", "label", "review"),
+    [
+        ("no_request", 0.699, True, "jev_low_confidence", None),
+        ("no_request", None, True, "jev_low_confidence", None),
+        ("no_request", 0.70, False, "no_request", None),
+        ("addressed_inline", 0.699, True, "jev_low_confidence", None),
+        ("addressed_inline", None, True, "jev_low_confidence", None),
+        ("addressed_inline", 0.70, True, "addressed_inline", "pending"),
+        ("unanswered", 1.0, True, "unanswered", None),
+        ("cant_tell", 1.0, True, "cant_tell", None),
+    ],
+)
+def test_jev_confidence_gates_silence_and_sampling(
+    checker, monkeypatch, choice, confidence, wake, label, review
+):
+    module, conn = checker
+    message(conn, "sample-35")
+    message(conn, "sample-0")
+    result = jev_response(module, choice)
+    if confidence is not None:
+        result["answers"]["drop"]["confidence"] = confidence
+    transport(monkeypatch, module, json.dumps(result).encode())
+
+    payload, seen = module.check(conn, CHAT, NOW, {})
+
+    assert payload["wake_agent"] is wake
+    assert seen["sample-35"]["label"] == label
+    assert seen["sample-35"]["review"] == review
+    assert seen["sample-0"]["review"] is None
+    if wake:
+        expected = ["sample-35"] if review else ["sample-0", "sample-35"]
+        assert [item["id"] for item in payload["data"]["messages"]] == expected
 
 
 @pytest.mark.parametrize(
@@ -634,6 +679,12 @@ def test_sampled_inline_review_records_claude_outcome(checker, monkeypatch, caps
     assert json.loads(capsys.readouterr().out) == initial
     assert ask.call_count == 2
 
+    if outcome == "unanswered":
+        # The skill skips the receipt when a send fails. A later sweep reoffers it.
+        pending = json.loads(module.STATE_PATH.read_text())["seen"]["sample-35"]
+        assert pending["review"] == "pending" and pending["pending"]
+        message(conn, "reply", is_from_me=1, reply_to_message_id="sample-35")
+
     receipt = {"chat_jid": CHAT, "id": "sample-35", "outcome": outcome}
     with monkeypatch.context() as cli:
         cli.setattr(module.sys, "argv", ["check-unanswered.py", "--record-review"])
@@ -651,7 +702,8 @@ def test_sampled_inline_review_records_claude_outcome(checker, monkeypatch, caps
             assert module.main() == 0
             assert json.loads(capsys.readouterr().out) == {"recorded": True}
 
-    message(conn, "reply", is_from_me=1, reply_to_message_id="sample-35")
+    if outcome != "unanswered":
+        message(conn, "reply", is_from_me=1, reply_to_message_id="sample-35")
     assert module.main() == 0
     assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
     review = json.loads(module.STATE_PATH.read_text())["seen"]["sample-35"]

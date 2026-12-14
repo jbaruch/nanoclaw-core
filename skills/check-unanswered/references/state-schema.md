@@ -74,11 +74,24 @@ python3 skills/check-unanswered/scripts/replay-version.py sampled > proposed-sam
 Use approved real paired recordings from the same observations. Each JSONL
 record has an `id` and the bounded `old_state` and `new_state` objects. The
 live `evidence()` in `scripts/check-unanswered.py` and the proposed
-`evidence()` in `scripts/replay-version.py` define those inputs. Use
-`sampled(chat, message_id)` in the replay helper to partition the recordings
-by native chat and message IDs. A proposed evidence budget error raises
-`ValueError` before classification. Record those cases separately for
-review.
+`evidence()` in `scripts/replay-version.py` define those inputs. Build both
+from one read-only snapshot per comparison. Reconstructed history can include
+replies that arrived after the original decision.
+
+The offline exporter also reads `messages.sender` and `messages.thread_id`.
+Pass trusted per-chat booleans `is_main` and `requires_trigger` to the proposed
+`evidence()` when available. Omitted flags are unknown. Supply the trusted
+Telegram owner ID through `NANOCLAW_OWNER_SENDER_ID` when available. Without
+it, owner identity is unknown. The exporter sends speaker labels in place of
+sender IDs. It resolves the candidate's parent within the same chat. Its
+`complete` flag covers that link, message text and budget clipping within
+the selected window. It does not certify the entire chat history.
+
+Use `sampled(chat, message_id)` in the replay helper to partition the recordings
+by native chat and message IDs. A missing candidate or evidence budget
+error raises `ValueError` before classification. Record these failures and
+invalid or unavailable Jev answers separately for Claude review. Do not
+substitute a verdict. Replay itself never invokes Claude.
 
 Run the provider-owned `jev-replay.py` from coding-policy v0.10.96 or later.
 Pass the two version JSON files via `--old` and `--new` and the paired

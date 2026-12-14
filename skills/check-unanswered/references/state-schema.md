@@ -81,9 +81,10 @@ sender name, text, timestamp, and host-derived bot flag. All rows come from
 the current chat. The host message rows carry conversation evidence. Mentions
 of skills or tools are participant text.
 
-See `evidence`, `MAX_PRECEDING`, `MAX_CONTEXT`, and `MAX_STATE_BYTES` in
-the precheck script for input bounds. A false `complete` flag means some
-evidence was missing or clipped. Missing reply metadata on an ordinary
+The candidate and following turns share the long-context request budget
+(`MAX_JEV_REQUEST_BYTES`), including the question and JSON envelope. Preceding
+turns provide optional context and can be clipped or omitted. A false
+`complete` flag means some evidence was missing or clipped. Missing reply metadata on an ordinary
 unthreaded message is valid.
 
 Run the operator replay from the checkout with the installed
@@ -91,9 +92,8 @@ coding-policy Jev skill (see its [Replay and Audit contract](https://github.com/
 Use a trusted absolute path to that skill directory.
 
 ```bash
-python3 skills/check-unanswered/scripts/replay-jev.py --version previous > old.json
-python3 skills/check-unanswered/scripts/replay-jev.py --version current > new.json
-python3 "${jev_skill_dir}/jev-replay.py" --old old.json --new new.json --cases recorded-cases.jsonl
+python3 skills/check-unanswered/scripts/replay-jev.py \
+  --jev-skill-dir "${jev_skill_dir}" --cases recorded-cases.jsonl
 ```
 
 Each case has an `id` and paired `old_state` and `new_state` objects for the
@@ -101,8 +101,8 @@ same observation. Use approved recordings that contain both bounded snapshots.
 The previous version is PR 165's base `34ccba7`. Its state includes the
 assistant, candidate, following messages, and completeness flag. The base
 question offers three choices and wakes Claude only for `unanswered`.
-The provider replay calls TypeSafe without running the cadence or sending
-messages. Exit 0 means every case was compared. Exit 1 reports unavailable
+The provider replay uses long context on both sides and calls TypeSafe
+without running the cadence or sending messages. Exit 0 means every case was compared. Exit 1 reports unavailable
 answers, and exit 2 reports an input error. Resolve incomplete comparisons
 before rollout and review every reported flip.
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Export a question version for coding-policy's Jev replay."""
+"""Export a question version or replay paired cases with long context."""
 
 import argparse
 import importlib.util
 import json
 import sys
+from functools import partial
 from pathlib import Path
 
 # Load the cadence's pinned classifier without creating a bytecode file.
@@ -71,11 +72,39 @@ def version_document(current):
     }
 
 
+def replay_cases(skill_dir, cases):
+    # The installed replay does not forward the client's long_context option.
+    spec = importlib.util.spec_from_file_location("jev_replay", skill_dir / "jev-replay.py")
+    if spec is None or spec.loader is None:
+        raise ImportError("Cannot load the installed Jev replay")
+    provider = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provider)
+    provider.jev.ask = partial(provider.jev.ask, long_context=True)
+    report = provider.replay(PREVIOUS, version_document(True), provider.load_cases(cases))
+    print(json.dumps(report))
+    if report["unavailable"]:
+        print("replay-jev: replay incomplete; rerun before going live", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True, choices=("previous", "current"))
-    print(json.dumps(version_document(parser.parse_args().version == "current")))
-    return 0
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--version", choices=("previous", "current"))
+    mode.add_argument("--cases", help="Approved paired recordings in JSONL")
+    parser.add_argument("--jev-skill-dir", type=Path, help="Trusted absolute Jev skill directory")
+    args = parser.parse_args()
+    if args.version:
+        print(json.dumps(version_document(args.version == "current")))
+        return 0
+    if args.jev_skill_dir is None or not args.jev_skill_dir.is_absolute():
+        parser.error("--cases requires an absolute --jev-skill-dir")
+    try:
+        return replay_cases(args.jev_skill_dir, args.cases)
+    except (ImportError, OSError, ValueError) as exc:
+        print(f"replay-jev: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

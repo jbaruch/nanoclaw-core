@@ -80,10 +80,15 @@ QUESTION = {
         ),
     },
 }
-FALLBACK_REASONS = {"jev_low_confidence", "jev_invalid", "jev_unavailable", "evidence_out_of_bounds"}
-MAX_CONTEXT = 20
+FALLBACK_REASONS = {
+    "jev_low_confidence",
+    "jev_invalid",
+    "jev_unavailable",
+    "evidence_out_of_bounds",
+}
 MAX_PRECEDING = 5
-MAX_STATE_BYTES = 16_384
+# Budget one token per serialized UTF-8 byte, with room for provider overhead.
+MAX_JEV_REQUEST_BYTES = 262_000 - 8_192
 MAX_OUTPUT_BYTES = 25_000
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
@@ -157,29 +162,26 @@ def candidates(conn, chat, now):
         offset += 50
 
 
-def evidence(conn, chat, candidate):
-    """Build bounded current-chat evidence.
+def jev_body(state, question):
+    return encoded({"model": MODEL, "state": state, "questions": {"drop": question}})
 
-    Keep up to MAX_PRECEDING preceding and MAX_CONTEXT following turns, with
-    4096 UTF-8 bytes of text and 256 UTF-8 bytes of sender name per turn.
-    The total encoded state is bounded by MAX_STATE_BYTES.
-    """
+
+def evidence(conn, chat, candidate):
+    """Keep the full candidate and following turns within the Jev request budget."""
     fields = """
         id, sender_name, content, timestamp, reply_to_message_id, telegram_message_id,
         (is_from_me = 1 OR is_bot_message = 1) AS from_bot
     """
-    preceding, following = (
-        conn.execute(
-            f"""
-            SELECT {fields} FROM messages WHERE chat_jid = ?
-              AND (julianday(timestamp) {comparison} julianday(?)
-                   OR (julianday(timestamp) = julianday(?) AND id {comparison} ?))
-            ORDER BY julianday(timestamp) {order}, id {order} LIMIT ?
-            """,
-            (chat, candidate["timestamp"], candidate["timestamp"], candidate["id"], limit + 1),
-        ).fetchall()
-        for comparison, order, limit in (("<", "DESC", MAX_PRECEDING), (">", "ASC", MAX_CONTEXT))
-    )
+    position = (chat, candidate["timestamp"], candidate["timestamp"], candidate["id"])
+    preceding = conn.execute(
+        f"""
+        SELECT {fields} FROM messages WHERE chat_jid = ?
+          AND (julianday(timestamp) < julianday(?)
+               OR (julianday(timestamp) = julianday(?) AND id < ?))
+        ORDER BY julianday(timestamp) DESC, id DESC LIMIT ?
+        """,
+        (*position, MAX_PRECEDING + 1),
+    ).fetchall()
     metadata = conn.execute(
         f"SELECT {fields} FROM messages WHERE chat_jid = ? AND id = ?",
         (chat, candidate["id"]),
@@ -187,23 +189,39 @@ def evidence(conn, chat, candidate):
     state = {
         "assistant": os.environ.get("ASSISTANT_NAME", "AyeAye"),
         "candidate": dict(metadata) if metadata is not None else dict(candidate),
-        "preceding_messages": [dict(row) for row in reversed(preceding[:MAX_PRECEDING])],
-        "following_messages": [dict(row) for row in following[:MAX_CONTEXT]],
-        "complete": (
-            metadata is not None
-            and len(preceding) <= MAX_PRECEDING
-            and len(following) <= MAX_CONTEXT
-        ),
+        "preceding_messages": [],
+        "following_messages": [],
+        "complete": metadata is not None and len(preceding) <= MAX_PRECEDING,
     }
-    messages = [*state["preceding_messages"], state["candidate"], *state["following_messages"]]
-    for message in messages:
-        if message["content"] is None or message["sender_name"] is None:
-            state["complete"] = False
+    required_bytes = len(jev_body(state, QUESTION))
+    if required_bytes > MAX_JEV_REQUEST_BYTES:
+        raise ValueError("Candidate exceeds the Jev request budget")
+    following = conn.execute(
+        f"""
+        SELECT {fields} FROM messages WHERE chat_jid = ?
+          AND (julianday(timestamp) > julianday(?)
+               OR (julianday(timestamp) = julianday(?) AND id > ?))
+        ORDER BY julianday(timestamp), id
+        """,
+        position,
+    )
+    for row in following:
+        message = dict(row)
+        required_bytes += len(encoded(message)) + bool(state["following_messages"])
+        if required_bytes > MAX_JEV_REQUEST_BYTES:
+            raise ValueError("Following turns exceed the Jev request budget")
+        state["following_messages"].append(message)
+
+    for row in preceding[:MAX_PRECEDING]:
+        message = dict(row)
         for field, limit in (("content", 4096), ("sender_name", 256)):
             raw = (message[field] or "").encode("utf-8")
             if len(raw) > limit:
                 state["complete"] = False
                 message[field] = raw[:limit].decode("utf-8", errors="ignore")
+        state["preceding_messages"].insert(0, message)
+
+    messages = [*state["preceding_messages"], state["candidate"], *state["following_messages"]]
     ids = {
         str(message[field])
         for message in messages
@@ -211,16 +229,18 @@ def evidence(conn, chat, candidate):
         if message.get(field) is not None
     }
     state["complete"] = state["complete"] and all(
-        message.get("reply_to_message_id") is None or str(message["reply_to_message_id"]) in ids
+        message["content"] is not None
+        and message["sender_name"] is not None
+        and (
+            message.get("reply_to_message_id") is None or str(message["reply_to_message_id"]) in ids
+        )
         for message in messages
     )
-    # Preserve nearby turns and prioritize following turns for answer detection.
-    for window, index in (("preceding_messages", 0), ("following_messages", -1)):
-        while len(encoded(state)) > MAX_STATE_BYTES and state[window]:
-            state["complete"] = False
-            state[window].pop(index)
-    if len(encoded(state)) > MAX_STATE_BYTES:
-        raise ValueError("Message metadata exceeds Jev input bound; inspect the host message row")
+    while state["preceding_messages"] and len(jev_body(state, QUESTION)) > MAX_JEV_REQUEST_BYTES:
+        state["complete"] = False
+        state["preceding_messages"].pop(0)
+    if len(jev_body(state, QUESTION)) > MAX_JEV_REQUEST_BYTES:
+        raise ValueError("Evidence exceeds the Jev request budget")
     return state
 
 
@@ -232,8 +252,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def ask_jev(state, question):
     request = urllib.request.Request(
         "https://api.typesafe.ai/v1/systemone",
-        data=encoded({"model": MODEL, "state": state, "questions": {"drop": question}}),
-        headers={"Content-Type": "application/json"},
+        data=jev_body(state, question),
+        headers={
+            "Content-Type": "application/json",
+            "TypeSafe-Danger-Zone-Long-Context": "true",
+        },
         method="POST",
     )
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
@@ -263,9 +286,7 @@ def ask_jev(state, question):
 def classify(state):
     result = ask_jev(state, QUESTION)
     label, confidence = result["verdict"], result["confidence"]
-    if label in SILENT_CHOICES and (
-        confidence is None or confidence < MIN_SILENT_CONFIDENCE
-    ):
+    if label in SILENT_CHOICES and (confidence is None or confidence < MIN_SILENT_CONFIDENCE):
         return "jev_low_confidence"
     return label
 
@@ -429,7 +450,10 @@ def valid_record(record, schema_version):
             and review is None
             and until is None
         )
-    if version not in {2, QUESTION_VERSION} or label not in {*QUESTION["criteria"], *FALLBACK_REASONS}:
+    if version not in {2, QUESTION_VERSION} or label not in {
+        *QUESTION["criteria"],
+        *FALLBACK_REASONS,
+    }:
         return False
     if review is None:
         return until is None and (

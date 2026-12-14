@@ -205,35 +205,34 @@ def test_more_than_one_sql_page_does_not_starve_later_candidates(checker, monkey
     assert ask.call_count == 55
 
 
-@pytest.mark.parametrize("overflow", ["count", "bytes", "candidate", "following_message"])
-def test_candidate_and_following_window_are_count_and_byte_bounded(checker, monkeypatch, overflow):
+def test_long_request_preserves_candidate_and_all_following_turns(checker, monkeypatch):
     module, conn = checker
-    message(conn, content="🦀" * 3000 if overflow == "candidate" else "AyeAye, answer?")
-    for index in range(25 if overflow == "count" else 10):
+    candidate_text = "\x01" * 5000
+    following_text = "🦀" * 1100
+    message(conn, content=candidate_text)
+    for index in range(25):
         message(
             conn,
             f"later-{index:02}",
-            content=(
-                "🦀" * 900
-                if overflow == "bytes"
-                else "я" * 2700
-                if overflow == "following_message"
-                else "later"
-            ),
+            content=following_text,
             timestamp="2025-01-02T11:31:00Z",
             is_from_me=1,
         )
-    ask = stub(monkeypatch, module, ["unanswered"])
-    candidate = next(module.candidates(conn, CHAT, NOW))
-    state = module.evidence(conn, CHAT, candidate)
-    payload, seen = module.check(conn, CHAT, NOW, {})
-    assert len(json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode()) <= 16_384
-    assert len(state["following_messages"]) <= 20
-    assert state["complete"] is False
-    assert payload["wake_agent"] is True
-    assert payload["data"]["messages"] == [dict(candidate)]
-    assert seen["ask"]["label"] == "unanswered"
-    ask.assert_called_once_with(state)
+    response = jev_response(module, "addressed_inline")
+    response["answers"]["drop"]["confidence"] = 0.95
+    opener = transport(monkeypatch, module, json.dumps(response).encode())
+
+    _, seen = module.check(conn, CHAT, NOW, {})
+
+    opener.open.assert_called_once()
+    request = opener.open.call_args.args[0]
+    assert 32_768 < len(request.data) <= module.MAX_JEV_REQUEST_BYTES
+    assert request.get_header("Typesafe-danger-zone-long-context") == "true"
+    state = json.loads(request.data)["state"]
+    assert state["candidate"]["content"] == candidate_text
+    assert [row["content"] for row in state["following_messages"]] == [following_text] * 25
+    assert state["complete"] is True
+    assert seen["ask"]["label"] == "addressed_inline"
 
 
 @pytest.mark.parametrize("content", ["x" * 3200, "🦀" * 800, '"\\\n' * 500])
@@ -565,17 +564,20 @@ def test_network_failure_wakes_without_hiding_other_drops(checker, monkeypatch, 
     assert ask.call_count == 2
 
 
-def test_oversized_evidence_does_not_hide_later_drop(checker, monkeypatch, capsys):
+@pytest.mark.parametrize("oversized_turn", ["candidate", "following"])
+def test_oversized_evidence_does_not_hide_later_drop(checker, monkeypatch, capsys, oversized_turn):
     module, conn = checker
-    oversized = "\x01" * 3000
+    oversized = "\x01" * (module.MAX_JEV_REQUEST_BYTES // 6 + 1)
     ordinary = "AyeAye, what is 2 + 2?"
     message(
         conn,
         "oversized",
         sender_name="Eve",
-        content=oversized,
+        content=oversized if oversized_turn == "candidate" else ordinary,
         timestamp="2025-01-02T11:20:00Z",
     )
+    if oversized_turn == "following":
+        message(conn, "answer", content=oversized, is_from_me=1, timestamp="2025-01-02T11:25:00Z")
     message(conn, content=ordinary)
     ask = stub(monkeypatch, module, ["unanswered"])
 
@@ -1058,3 +1060,64 @@ def test_exports_standard_replay_document(version, monkeypatch, capsys):
         },
         "min_confidence": 0.70,
     }
+
+
+@pytest.mark.parametrize("failure, exit_code", [(None, 0), ("unavailable", 1), ("input", 2)])
+def test_operator_replay_enables_long_context_for_paired_cases(
+    tmp_path, monkeypatch, capsys, failure, exit_code
+):
+    exporter = _load("replay_jev", "skills/check-unanswered/scripts/replay-jev.py")
+    cases = tmp_path / "paired.jsonl"
+    cases.write_text(
+        json.dumps(
+            {
+                "id": "paired",
+                "old_state": {"text": "old"},
+                "new_state": {"text": "x" * 100_000},
+                "failure": failure,
+            }
+        )
+        + "\n"
+    )
+    (tmp_path / "jev-replay.py").write_text(
+        """
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+def ask(state, *, long_context=False):
+    assert long_context is True
+    return len(state["text"])
+
+jev = SimpleNamespace(ask=ask)
+
+def load_cases(path):
+    return json.loads(Path(path).read_text())
+
+def replay(old, new, case):
+    assert "min_confidence" not in old
+    assert new["min_confidence"] == 0.70
+    assert jev.ask(case["old_state"]) == 3
+    assert jev.ask(case["new_state"]) == 100_000
+    if case.get("failure") == "input":
+        raise ValueError("invalid recording")
+    unavailable = ["new"] if case.get("failure") == "unavailable" else []
+    return {"cases": 1, "compared": int(not unavailable), "flips": [], "unavailable": unavailable}
+"""
+    )
+    monkeypatch.setattr(
+        exporter.sys,
+        "argv",
+        ["replay-jev.py", "--jev-skill-dir", str(tmp_path), "--cases", str(cases)],
+    )
+
+    assert exporter.main() == exit_code
+
+    captured = capsys.readouterr()
+    if failure == "input":
+        assert captured.out == ""
+        assert "invalid recording" in captured.err
+    else:
+        report = json.loads(captured.out)
+        assert report["compared"] == int(failure is None)
+        assert bool(report["unavailable"]) == (failure == "unavailable")

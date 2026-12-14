@@ -261,6 +261,33 @@ def test_stdout_budget_defers_whole_drops_to_following_runs(checker, monkeypatch
     assert ask.call_count == 3
 
 
+def test_pending_sample_does_not_displace_later_drops(checker, monkeypatch, capsys):
+    module, conn = checker
+    monkeypatch.setattr(module, "MAX_OUTPUT_BYTES", 5000)
+    message(conn, "sample-35", content="x" * 3800, timestamp="2025-01-02T11:20:00Z")
+    ask = stub(monkeypatch, module, ["addressed_inline", "unanswered", "unanswered"])
+
+    assert module.main() == 0
+    assert [item["id"] for item in json.loads(capsys.readouterr().out)["data"]["messages"]] == [
+        "sample-35"
+    ]
+    # Leave the sample pending as a failed or prohibited send would.
+    for mid in ("new-drop", "next-drop"):
+        message(conn, mid, content="x" * 2000)
+        assert module.main() == 0
+        output = capsys.readouterr().out
+        assert len(output.encode("utf-8")) <= 5000
+        data = json.loads(output)["data"]
+        assert data["truncated"] is True
+        assert [(item["id"], item["content"]) for item in data["messages"]] == [(mid, "x" * 2000)]
+
+    assert module.main() == 0
+    assert [item["id"] for item in json.loads(capsys.readouterr().out)["data"]["messages"]] == [
+        "sample-35"
+    ]
+    assert ask.call_count == 3
+
+
 @pytest.mark.parametrize(
     "content", ["Voice transcript: answer please. " * 1000, "🦀" * 8000, '"\\\n' * 5000]
 )

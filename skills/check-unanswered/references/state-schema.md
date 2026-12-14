@@ -34,6 +34,7 @@ Every evaluated candidate records one label. Only `no_request` and unsampled
 omit provider bodies and message text. Time-budget deferrals haven't received
 a verdict yet.
 A verdict deferred by the output bound stays pending without another Jev call.
+Required Claude handoffs have priority over sampled reviews in the output.
 
 The precheck selects a deterministic sample of confident
 `addressed_inline` verdicts using `ADDRESSED_INLINE_SAMPLE_PERCENT`. A sampled candidate can be reoffered

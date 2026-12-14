@@ -308,10 +308,19 @@ def disposition(conn, chat, candidate, now):
     }
 
 
+def fits_output(chat, messages):
+    payload = {
+        "wake_agent": True,
+        "data": {"chat_jid": chat, "messages": messages, "truncated": True},
+    }
+    return len(encoded(payload)) + 1 <= MAX_OUTPUT_BYTES
+
+
 def check(conn, chat, now, seen):
     deadline = time.monotonic() + CLASSIFY_BUDGET_SECONDS
     budget_reported = False
     drops = []
+    samples = []
     # Preserve sampled comparisons even if a reply removes the live candidate.
     current = {
         mid: record
@@ -319,6 +328,7 @@ def check(conn, chat, now, seen):
         if record["review_until"] and datetime.fromisoformat(record["review_until"]) > now
     }
     truncated = False
+    samples_truncated = False
     for candidate in candidates(conn, chat, now):
         mid = candidate["id"]
         record = seen.get(mid)
@@ -343,22 +353,33 @@ def check(conn, chat, now, seen):
         if not record["pending"]:
             continue
 
+        is_sample = record["review"] == "pending"
+        if is_sample and samples_truncated:
+            continue
         reason = record["label"]
         metadata = {"review_reason": reason} if reason != "unanswered" else {}
         message = {**dict(candidate), **metadata}
-        proposed = {
-            "wake_agent": True,
-            "data": {"chat_jid": chat, "messages": [message], "truncated": True},
-        }
-        if reason == "evidence_out_of_bounds" or len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
+        if reason == "evidence_out_of_bounds" or not fits_output(chat, [message]):
             message = {"id": mid, **metadata}
-        proposed["data"]["messages"] = [*drops, message]
-        if len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
+        if is_sample:
+            # Keep a bounded prefix of retryable samples for any space left by handoffs.
+            if fits_output(chat, [*samples, message]):
+                samples.append(message)
+            else:
+                samples_truncated = True
+            continue
+        if not fits_output(chat, [*drops, message]):
             truncated = True
             continue
         drops.append(message)
-        # Re-offer sampled reviews until Claude records an outcome.
-        current[mid] = {**record, "pending": record["review"] == "pending"}
+        current[mid] = {**record, "pending": False}
+    if not truncated:
+        for message in samples:
+            if not fits_output(chat, [*drops, message]):
+                truncated = True
+                break
+            drops.append(message)
+        truncated = truncated or samples_truncated
     data = {"chat_jid": chat, "messages": drops} if drops else {}
     if truncated:
         data["truncated"] = True

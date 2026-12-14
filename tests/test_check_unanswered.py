@@ -941,7 +941,7 @@ def test_exports_standard_replay_document(version, monkeypatch, capsys):
         "question": exporter.OLD_QUESTION if version == "previous" else module.QUESTION,
         "actions": {
             "no_request": "silent",
-            "addressed_inline": "silent",
+            "addressed_inline": "sampled_inline_review" if version == "current" else "silent",
             "unanswered": "claude",
             "cant_tell": "claude",
         },

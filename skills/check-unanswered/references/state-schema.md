@@ -102,5 +102,8 @@ before rollout and review every reported flip.
 The provider reports `low_confidence` for any choice below the floor. This
 means Claude review for silence choices. Choices already routed to Claude
 still go to Claude. For a confident `addressed_inline` result, apply
-`sampled(chat, message_id)` to the recording's chat and native message ID
-to check whether the silent route also wakes Claude for a sample.
+the precheck's `sampled(chat, message_id)` to the recording's chat and native
+message ID. The current export's `sampled_inline_review` action surfaces these
+cases even when the choice is unchanged. Record a Claude handoff when
+`sampled` returns true and silence when it returns false. Keep the native
+identifiers available locally for this review, keyed by the replay case ID.

@@ -58,6 +58,9 @@ def version_document(current):
     }
     if current:
         doc["min_confidence"] = checker.MIN_SILENT_CONFIDENCE
+        # The provider only reports choice or action changes. Surface all
+        # confident inline answers so the audit can resolve per-message sampling.
+        doc["actions"]["addressed_inline"] = "sampled_inline_review"
     return doc
 
 

@@ -24,13 +24,15 @@ from pathlib import Path
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
 STATE_SCHEMA_VERSION = 4
 MODEL = "jev-1.14.0"
-# Owner standing approval (2026-12-13) for question version 3 and the pinned model:
+# Owner routing requirements (2026-12-13):
 # https://github.com/jbaruch/nanoclaw-core/pull/165#issuecomment-7680796141
 # https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#standing-approval
 # https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#unsure-and-unavailable
 # Only confident no_request and unsampled confident addressed_inline stay silent.
 # Claude reviews all other results, including 5% of confident addressed_inline.
 QUESTION_VERSION = 3
+# Enable only after real-case replay, flip review and standing approval for this version.
+QUESTION_ACTIVE = False
 # The owner requires an explicit confidence floor before Jev may suppress a request.
 # https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#cutoffs
 MIN_SILENT_CONFIDENCE = 0.70
@@ -256,13 +258,13 @@ def client_path():
         directory = home / adapter / "skills" / skill
         if directory.exists() or directory.is_symlink():
             return directory / "jev-client.py"
-    return home / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py"
+    return None
 
 
 @cache
 def load_jev():
     path = client_path()
-    if not path.is_absolute() or path.resolve() != path or not path.is_file():
+    if path is None or not path.is_absolute() or path.resolve() != path or not path.is_file():
         raise ImportError("Install or pin the coding-policy Jev client")
     spec = importlib.util.spec_from_file_location("check_unanswered_jev", path)
     if spec is None or spec.loader is None:
@@ -407,6 +409,9 @@ def main():
         chat = os.environ.get("NANOCLAW_CHAT_JID")
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
+        if not QUESTION_ACTIVE:
+            print(encoded({"wake_agent": False, "data": {}}).decode("utf-8"))
+            return 0
         STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         STATE_PATH.parent.chmod(0o700)
         with STATE_PATH.with_suffix(".lock").open("a") as lock:

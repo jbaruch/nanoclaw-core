@@ -37,6 +37,7 @@ def checker(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCLAW_DB", str(db))
     monkeypatch.setenv("NANOCLAW_CHAT_JID", CHAT)
     monkeypatch.setenv("ASSISTANT_NAME", "AyeAye")
+    monkeypatch.setattr(module, "QUESTION_ACTIVE", True)
     monkeypatch.setattr(module, "STATE_PATH", tmp_path / "state" / "seen.json")
     monkeypatch.setattr(
         module,
@@ -308,7 +309,9 @@ def test_jev_asks_one_fixed_choice_with_untrusted_text_only_in_state(checker, mo
         ("no_request", 0.70, [], "no_request"),
         ("addressed_inline", 0.699, ["sample-0", "sample-35"], "jev_low_confidence"),
         ("addressed_inline", 0.70, ["sample-35"], "addressed_inline"),
+        ("unanswered", 0.699, ["sample-0", "sample-35"], "jev_low_confidence"),
         ("unanswered", 1.0, ["sample-0", "sample-35"], "unanswered"),
+        ("cant_tell", 0.699, ["sample-0", "sample-35"], "jev_low_confidence"),
         ("cant_tell", 1.0, ["sample-0", "sample-35"], "cant_tell"),
     ],
 )
@@ -350,36 +353,85 @@ def test_jev_failure_wakes_without_retry(checker, monkeypatch, capsys, failure, 
     assert "private conversation" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("mode", ["home", "pinned", "missing", "symlink", "relative"])
-def test_client_lookup(checker, monkeypatch, tmp_path, capsys, mode):
+@pytest.mark.parametrize(
+    ("mode", "label"),
+    [
+        (".claude", "no_request"),
+        (".codex", "no_request"),
+        (".cursor", "no_request"),
+        (".agents", "no_request"),
+        ("adapter_precedence", "no_request"),
+        ("pinned", "unanswered"),
+        ("missing", "jev_unavailable"),
+        ("symlink", "jev_unavailable"),
+        ("relative", "jev_unavailable"),
+        ("adapter_symlink", "jev_unavailable"),
+        ("adapter_file_symlink", "jev_unavailable"),
+        ("out_of_scope", "jev_unavailable"),
+    ],
+)
+def test_client_lookup(checker, monkeypatch, tmp_path, capsys, mode, label):
     module, conn = checker
     message(conn)
     home = tmp_path.resolve() / "home"
-    installed = home / ".codex/skills/acr__jbaruch__coding-policy__jev/jev-client.py"
-    installed.parent.mkdir(parents=True)
+    skill = "skills/acr__jbaruch__coding-policy__jev/jev-client.py"
     shim = (
         "class JevUnavailable(Exception): pass\n"
         "def ask(*args, **kwargs):\n"
         "    return {'drop': {'choice': 'no_request', 'confidence': 1.0}}\n"
     )
-    installed.write_text(shim)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("NANOCLAW_JEV_CLIENT", raising=False)
     pinned = home / "jev-client.py"
-    if mode == "pinned":
-        pinned.write_text(shim.replace("no_request", "unanswered"))
-    if mode == "symlink":
-        pinned.symlink_to(installed)
-    if mode != "home":
+    adapter = mode if mode.startswith(".") else ".claude"
+    installed = home / adapter / skill
+    if mode != "out_of_scope":
+        installed.parent.mkdir(parents=True)
+        installed.write_text(shim)
+    if mode == "adapter_precedence":
+        later = home / ".codex" / skill
+        later.parent.mkdir(parents=True)
+        later.write_text(shim.replace("no_request", "unanswered"))
+    if mode in {"pinned", "missing", "symlink", "relative"}:
+        if mode == "pinned":
+            pinned.write_text(shim.replace("no_request", "unanswered"))
+        if mode == "symlink":
+            pinned.symlink_to(installed)
         monkeypatch.setenv(
             "NANOCLAW_JEV_CLIENT", str(pinned if mode != "relative" else pinned.name)
         )
+    if mode == "adapter_symlink":
+        (home / ".claude").rename(home / "moved")
+        (home / ".claude").symlink_to(home / "moved", target_is_directory=True)
+    if mode == "adapter_file_symlink":
+        installed.rename(pinned)
+        installed.symlink_to(pinned)
+    if mode == "out_of_scope":
+        for forbidden in (
+            home / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py",
+            tmp_path / ".codex" / skill,
+        ):
+            forbidden.parent.mkdir(parents=True)
+            forbidden.write_text(shim)
+        monkeypatch.chdir(tmp_path)
 
     payload, seen = module.check(conn, CHAT, NOW, {})
-    labels = {"home": "no_request", "pinned": "unanswered"}
-    assert seen["ask"]["label"] == labels.get(mode, "jev_unavailable")
-    assert payload["wake_agent"] is (mode != "home")
-    assert ("Jev client unavailable" in capsys.readouterr().err) == (mode not in labels)
+    assert seen["ask"] == {"label": label, "pending": False}
+    assert payload["wake_agent"] is (label != "no_request")
+    assert ("Jev client unavailable" in capsys.readouterr().err) == (label == "jev_unavailable")
+
+
+def test_unapproved_question_keeps_precheck_offline(monkeypatch, tmp_path, capsys):
+    module = _load(
+        "check_unanswered_offline", "skills/check-unanswered/scripts/check-unanswered.py"
+    )
+    monkeypatch.setenv("NANOCLAW_CHAT_JID", CHAT)
+    monkeypatch.setattr(module, "STATE_PATH", tmp_path / "state" / "seen.json")
+    classify = stub(monkeypatch, module, [])
+    assert module.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
+    assert not module.STATE_PATH.parent.exists()
+    classify.assert_not_called()
 
 
 def test_jev_budget_defers_unseen_candidates_and_keeps_cached_results(checker, monkeypatch, capsys):

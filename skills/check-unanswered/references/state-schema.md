@@ -64,13 +64,16 @@ unthreaded message is valid.
 
 The precheck uses coding-policy's installed `jev-client.py` with long context.
 A trusted host launcher can set `NANOCLAW_JEV_CLIENT` to the absolute installed
-client path. Otherwise the precheck checks the documented ACR directories and
-then the Tessl plugin directory under the host user's home. The same precheck
-can run in worker checkouts, so lookup always skips the project tree. Missing
-or unusable installations route to Claude as `jev_unavailable`.
+client path, which takes precedence even if unusable. Otherwise the precheck
+checks the declared `.claude`, `.codex`, `.cursor`, and `.agents` adapter
+directories under the host user's home, in that order. Each uses
+`skills/acr__jbaruch__coding-policy__jev/jev-client.py`. Lookup skips the
+project tree and refuses symlinks. Missing or unusable installations route to
+Claude as `jev_unavailable` when the question is active.
 
-Run the operator replay using the installed coding-policy Jev skill's
-[unmodified replay tool](https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#replay-and-audit).
+Run the unmodified replay tool from coding-policy v0.10.96 or later for
+long-context or mixed-type questions.
+[coding-policy PR #958](https://github.com/jbaruch/coding-policy/pull/958)
 
 ```bash
 python3 "${jev_skill_dir}/jev-replay.py" --old base.json --new current-unsampled.json --cases unsampled.jsonl
@@ -79,21 +82,24 @@ python3 "${jev_skill_dir}/jev-replay.py" --old base.json --new current-sampled.j
 
 Extract the exact `MODEL` and `QUESTION` from the base
 (`34ccba705e8304a0343e014f882047230d7c70a4`) and current precheck for their
-version documents' `model` and `question` fields. The base action map sends
+version documents' `model` and `question` fields. Set `long_context` to
+`false` in the base document and `true` in both current documents.
+The base action map sends
 `unanswered` to `claude` and sends `addressed_inline` and `cant_tell` to
 `silent`. Both current documents set `min_confidence` to 0.70, map
 `no_request` to `silent`, and map `unanswered` and `cant_tell` to `claude`.
 Map `addressed_inline` to `claude` in the sampled document and `silent` in
-the unsampled document. Interpret the replay tool's `low_confidence` route
-as `claude`.
+the unsampled document. The replay tool's `low_confidence` route corresponds
+to the recorded `jev_low_confidence` unsure handoff to Claude for every pick.
 
-Use approved real paired recordings whose requests fit standard context,
-where the long-context header has equivalent behavior. Each JSONL case
+Use approved real paired recordings. Each JSONL case
 carries an `id` and the exact bounded `old_state` and `new_state` for the
 same observation. Partition the cases by applying `sampled(chat, message_id)`
-to each recording's native chat and message ID. Larger pairs require a
-provider replay tool that supports long context.
+to each recording's native chat and message ID.
 
 Exit 0 means every case was compared, exit 1 reports unavailable answers,
-and exit 2 reports input errors. Complete both comparisons and review every
-reported flip before rollout.
+and exit 2 reports input errors. The foreman runs both comparisons, records
+their exit 0 results and each flip disposition, and obtains standing approval
+for the exact question and model before enabling `QUESTION_ACTIVE`. Until then
+the precheck emits a silent result without touching the database or seen-state
+or calling Jev.

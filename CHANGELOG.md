@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.188 — 2026-12-14
+
+- Merge: CI green; both bots APPROVED at dad931fc; independent Factory re-review: no defects. Owner-approved switch-on of check-unanswered v4. (#168)
+
 ## 0.1.187 — 2026-12-14
 
 - Merge: CI green; both bots APPROVED at b78bbe4e; independent Factory re-review at b78bbe4e: no defects. Sharper offline unanswered question v4; production unchanged pending owner approval. (#167)

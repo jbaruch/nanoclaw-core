@@ -1,6 +1,7 @@
 """Synthetic host-schema messages and stubbed TypeSafe; never call a live model."""
 
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -936,14 +937,28 @@ def test_exports_standard_replay_document(version, monkeypatch, capsys):
     monkeypatch.setattr(module, "ask_jev", Mock(side_effect=AssertionError("No live calls")))
     assert exporter.main() == 0
     document = json.loads(capsys.readouterr().out)
+    if version == "previous":
+        question = document.pop("question")
+        # Snapshot of the exact QUESTION literal from base commit 34ccba7.
+        digest = hashlib.sha256(json.dumps(question, sort_keys=True).encode()).hexdigest()
+        assert digest == "14df7e109dcadd24576730270546d587e06ba05b42795e89e7c2f15ddaaf11ef"
+        assert document == {
+            "model": "jev-1.14.0",
+            "actions": {
+                "addressed_inline": "silent",
+                "unanswered": "claude",
+                "cant_tell": "silent",
+            },
+        }
+        return
     assert document == {
         "model": module.MODEL,
-        "question": exporter.OLD_QUESTION if version == "previous" else module.QUESTION,
+        "question": module.QUESTION,
         "actions": {
             "no_request": "silent",
-            "addressed_inline": "sampled_inline_review" if version == "current" else "silent",
+            "addressed_inline": "sampled_inline_review",
             "unanswered": "claude",
             "cant_tell": "claude",
         },
-        **({"min_confidence": 0.70} if version == "current" else {}),
+        "min_confidence": 0.70,
     }

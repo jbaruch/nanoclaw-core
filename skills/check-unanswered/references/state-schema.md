@@ -94,6 +94,9 @@ python3 "${jev_skill_dir}/jev-replay.py" --old old.json --new new.json --cases r
 
 Each case has an `id` and paired `old_state` and `new_state` objects for the
 same observation. Use approved recordings that contain both bounded snapshots.
+The previous version is PR 165's base `34ccba7`. Its state includes the
+assistant, candidate, following messages, and completeness flag. The base
+question offers three choices and wakes Claude only for `unanswered`.
 The provider replay calls TypeSafe without running the cadence or sending
 messages. Exit 0 means every case was compared. Exit 1 reports unavailable
 answers, and exit 2 reports an input error. Resolve incomplete comparisons

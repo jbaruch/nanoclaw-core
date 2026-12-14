@@ -72,15 +72,8 @@ def request_size(state):
 
 def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     """Build one chat's offline replay state from the same snapshot as the live arm."""
-    # Telegram IDs are chronological within a chat, even across digit boundaries.
-    # Outbound rows can have a synthetic storage ID. Older inbound rows may only
-    # have the native ID in id. Use insertion order for rows without a numeric ID.
-    native_id = "COALESCE(telegram_message_id, id)"
-    message_number = f"""
-        CASE WHEN {native_id} <> '' AND {native_id} NOT GLOB '*[^0-9]*'
-             THEN CAST({native_id} AS INTEGER) ELSE 9223372036854775807 END
-    """
-    order = f"julianday(timestamp), ({message_number}), rowid"
+    # Storage and Telegram IDs can differ. Break timestamp ties by insertion order.
+    order = "julianday(timestamp), rowid"
     fields = """
         id, sender, content, timestamp, thread_id, reply_to_message_id,
         telegram_message_id,
@@ -109,7 +102,7 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
 
     metadata = conn.execute(
         f"""
-        SELECT {fields}, julianday(timestamp) AS day, ({message_number}) AS message_number,
+        SELECT {fields}, julianday(timestamp) AS day,
                rowid AS insertion_order
         FROM messages WHERE chat_jid = ? AND id = ?
         """,
@@ -121,7 +114,7 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     position = (
         timestamp,
         chat,
-        *(target_row.pop(key) for key in ("day", "message_number", "insertion_order")),
+        *(target_row.pop(key) for key in ("day", "insertion_order")),
     )
     target = turn(target_row)
     parent = None
@@ -130,7 +123,7 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
         parents = conn.execute(
             f"""
             SELECT {fields} FROM messages WHERE chat_jid = ?
-              AND ({order}) < (?, ?, ?)
+              AND ({order}) < (?, ?)
               AND (id = ? OR telegram_message_id = ?) LIMIT 2
             """,
             (*position, reply_id, reply_id),
@@ -157,7 +150,7 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     following = conn.execute(
         f"""
         SELECT {fields} FROM messages WHERE chat_jid = ?
-          AND ({order}) > (?, ?, ?)
+          AND ({order}) > (?, ?)
         ORDER BY {order}
         """,
         position,
@@ -175,8 +168,8 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     preceding = conn.execute(
         f"""
         SELECT {fields} FROM messages WHERE chat_jid = ?
-          AND ({order}) < (?, ?, ?)
-        ORDER BY julianday(timestamp) DESC, ({message_number}) DESC, rowid DESC LIMIT ?
+          AND ({order}) < (?, ?)
+        ORDER BY julianday(timestamp) DESC, rowid DESC LIMIT ?
         """,
         (*position, MAX_PRECEDING),
     )

@@ -717,29 +717,34 @@ def test_offline_main_chat_links_bot_parent_and_marks_missing_text(checker, monk
     assert state["complete"] is False
 
 
-@pytest.mark.parametrize("platform_id", [False, True])
-def test_offline_same_second_replies_follow_numeric_telegram_order(checker, platform_id):
+@pytest.mark.parametrize(
+    "parent, later",
+    [
+        ("104", "98"),
+        ("outbound:parent", "outbound:later"),
+    ],
+)
+def test_offline_same_timestamp_uses_insertion_order(checker, parent, later):
     _, conn = checker
     replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
-    # Insert out of order and make storage IDs disagree with platform order.
-    ids = (
-        ("z", "y", "x", "w", "v", "u") if platform_id else ("98", "99", "100", "101", "102", "103")
-    )
-    for i in (4, 3, 2, 1, 0, 5):
-        fields = {"telegram_message_id": str(98 + i)} if platform_id else {}
-        message(conn, ids[i], reply_to_message_id={2: "99", 3: "100"}.get(i), **fields)
-    candidate = {"id": ids[2], "timestamp": "2025-01-02T11:30:00.000Z"}
+    prior, ask, reply = "105", "100", "99"
+    message(conn, prior)
+    message(conn, parent, is_bot_message=1)
+    message(conn, ask, telegram_message_id="100", reply_to_message_id=parent)
+    message(conn, reply, reply_to_message_id="100")
+    message(conn, later, is_bot_message=1)
+    candidate = {"id": ask, "timestamp": "2025-01-02T11:30:00.000Z"}
 
     state = replay.evidence(conn, CHAT, candidate)
 
     assert state["complete"] is True
-    assert state["parent"]["id"] == ids[1]
-    assert [turn["id"] for turn in state["preceding_messages"]] == [ids[0]]
-    assert [turn["id"] for turn in state["following_messages"]] == list(ids[3:])
+    assert state["parent"]["id"] == parent
+    assert state["parent"]["speaker"] == "assistant"
+    assert [turn["id"] for turn in state["preceding_messages"]] == [prior]
+    assert [turn["id"] for turn in state["following_messages"]] == [reply, later]
     assert state["following_messages"][0]["replies_to_candidate"] is True
 
-    # A future message must never be treated as a parent.
-    conn.execute("UPDATE messages SET reply_to_message_id = '103' WHERE id = ?", (ids[2],))
+    conn.execute("UPDATE messages SET reply_to_message_id = ? WHERE id = ?", (reply, ask))
     state = replay.evidence(conn, CHAT, candidate)
     assert state["parent"] is None
     assert state["complete"] is False

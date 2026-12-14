@@ -328,7 +328,7 @@ def sampled(chat, message_id):
 
 @cache
 def load_jev():
-    pinned = os.environ.get("NANOCLAW_JEV_CLIENT_PATH")
+    pinned = os.environ.get("JEV_CLIENT_PATH")
     if pinned is not None:
         paths = [Path(pinned)]
     else:
@@ -338,7 +338,6 @@ def load_jev():
             home / adapter / "skills/acr__jbaruch__coding-policy__jev/jev-client.py"
             for adapter in (".claude", ".codex", ".cursor", ".agents")
         ]
-        paths.append(home / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py")
 
     for path in paths:
         if not path.is_absolute():

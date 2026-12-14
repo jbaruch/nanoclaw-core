@@ -310,7 +310,7 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
     module, conn = checker
     home = tmp_path / "home"
     monkeypatch.setattr(module.Path, "home", lambda: home)
-    monkeypatch.delenv("NANOCLAW_JEV_CLIENT_PATH", raising=False)
+    monkeypatch.delenv("JEV_CLIENT_PATH", raising=False)
     content = "class JevUnavailable(Exception): pass\ndef ask(*args, **kwargs): return {}\n"
     installed = home / ".codex/skills/acr__jbaruch__coding-policy__jev/jev-client.py"
     installed.parent.mkdir(parents=True)
@@ -327,7 +327,7 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
     elif pin == "relative":
         pinned = module.Path("pinned.py")
     if pin != "absent":
-        monkeypatch.setenv("NANOCLAW_JEV_CLIENT_PATH", str(pinned))
+        monkeypatch.setenv("JEV_CLIENT_PATH", str(pinned))
 
     if pin in {"absent", "regular"}:
         assert module.load_jev().__file__ == str(installed if pin == "absent" else pinned)
@@ -338,12 +338,15 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
         assert seen == {"ask": "review_required"}
 
 
-def test_jev_lookup_ignores_project_client(checker, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("location", ["project", "home"])
+def test_jev_lookup_ignores_tessl_client(checker, tmp_path, monkeypatch, capsys, location):
     module, conn = checker
-    monkeypatch.setattr(module.Path, "home", lambda: tmp_path / "empty-home")
-    monkeypatch.delenv("NANOCLAW_JEV_CLIENT_PATH", raising=False)
+    home = tmp_path / "home"
+    monkeypatch.setattr(module.Path, "home", lambda: home)
+    monkeypatch.delenv("JEV_CLIENT_PATH", raising=False)
     monkeypatch.chdir(tmp_path)
-    impostor = tmp_path / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py"
+    root = home if location == "home" else tmp_path
+    impostor = root / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py"
     impostor.parent.mkdir(parents=True)
     impostor.write_text("raise AssertionError('untrusted client loaded')\n")
     message(conn)

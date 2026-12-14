@@ -28,10 +28,11 @@ state remains readable. The approved v4 routes are documented next to
 ## Installed Jev client
 
 The cadence uses `jev-client.py` from the installed `jbaruch/coding-policy`
-Jev skill. The trusted launcher can set `NANOCLAW_JEV_CLIENT_PATH` to its
+Jev skill. The trusted launcher can set `JEV_CLIENT_PATH` to its
 absolute installed path. With no pin, the script searches the provider's
-documented ACR and Tessl locations under the runtime home. An invalid pin,
-missing install, or symbolic link routes the candidate to Claude review.
+documented ACR adapter directories under the runtime home.
+An invalid pin, missing install, or symbolic link routes the candidate to
+Claude review.
 
 Jev and evidence failures offer the candidate for Claude review and write a
 sanitized diagnostic to stderr. Each run starts new requests only within

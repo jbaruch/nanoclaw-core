@@ -718,21 +718,27 @@ def test_offline_main_chat_links_bot_parent_and_marks_missing_text(checker, monk
 
 
 @pytest.mark.parametrize(
-    "parent, later",
+    "ordered_ids, insert_order",
     [
-        ("104", "98"),
-        ("outbound:parent", "outbound:later"),
+        (("8", "9", "10", "11", "12"), (4, 2, 0, 3, 1)),
+        (("8", "outbound:parent", "10", "11", "outbound:later"), (0, 1, 3, 2, 4)),
+        (("prior", "outbound:z", "ask", "reply", "outbound:a"), (0, 1, 2, 3, 4)),
     ],
+    ids=["numeric", "mixed", "synthetic"],
 )
-def test_offline_same_timestamp_uses_insertion_order(checker, parent, later):
+def test_offline_same_timestamp_order(checker, ordered_ids, insert_order):
     _, conn = checker
     replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
-    prior, ask, reply = "105", "100", "99"
-    message(conn, prior)
-    message(conn, parent, is_bot_message=1)
-    message(conn, ask, telegram_message_id="100", reply_to_message_id=parent)
-    message(conn, reply, reply_to_message_id="100")
-    message(conn, later, is_bot_message=1)
+    prior, parent, ask, reply, later = ordered_ids
+    for index in insert_order:
+        mid = ordered_ids[index]
+        message(
+            conn,
+            mid,
+            is_bot_message=int(mid in (parent, later)),
+            telegram_message_id=mid if mid == ask and mid.isdecimal() else None,
+            reply_to_message_id={ask: parent, reply: ask}.get(mid),
+        )
     candidate = {"id": ask, "timestamp": "2025-01-02T11:30:00.000Z"}
 
     state = replay.evidence(conn, CHAT, candidate)
@@ -748,6 +754,17 @@ def test_offline_same_timestamp_uses_insertion_order(checker, parent, later):
     state = replay.evidence(conn, CHAT, candidate)
     assert state["parent"] is None
     assert state["complete"] is False
+
+
+def test_offline_same_timestamp_conflicting_order_is_unavailable(checker):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    for mid in ("11", "outbound:anchor", "10"):
+        message(conn, mid)
+    candidate = {"id": "10", "timestamp": "2025-01-02T11:30:00.000Z"}
+
+    with pytest.raises(ValueError, match="Conflicting replay order"):
+        replay.evidence(conn, CHAT, candidate)
 
 
 def test_offline_replay_serialization_omits_sender_metadata(checker, monkeypatch):

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import runpy
+from itertools import chain, groupby, islice
 from pathlib import Path
 
 MODEL = "jev-1.14.0"
@@ -70,13 +71,37 @@ def request_size(state):
     return jev_size({"model": MODEL, "state": state, "questions": {"drop": QUESTION}})
 
 
+def ordered_turns(rows, *, reverse=False):
+    """Order rows streamed by timestamp and rowid in the requested direction."""
+    for _, ties in groupby(rows, key=lambda row: row["day"]):
+        bucket = list(ties)
+        if reverse:
+            bucket.reverse()
+        ordered = []
+        last_number = -1
+        # Synthetic IDs anchor their position relative to all other rows.
+        # An inversion across such an anchor makes the pairwise rules cyclic.
+        for numeric, run in groupby(bucket, key=lambda row: row["message_number"] is not None):
+            if not numeric:
+                ordered.extend(run)
+                continue
+            native = sorted(run, key=lambda row: row["message_number"])
+            if native[0]["message_number"] < last_number:
+                raise ValueError("Conflicting replay order for equal timestamps")
+            last_number = native[-1]["message_number"]
+            ordered.extend(native)
+        yield from reversed(ordered) if reverse else ordered
+
+
 def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     """Build one chat's offline replay state from the same snapshot as the live arm."""
-    # Storage and Telegram IDs can differ. Break timestamp ties by insertion order.
-    order = "julianday(timestamp), rowid"
-    fields = """
+    # Older inbound rows may carry the native ID only in the storage ID.
+    native_id = "COALESCE(telegram_message_id, id)"
+    fields = f"""
         id, sender, content, timestamp, thread_id, reply_to_message_id,
-        telegram_message_id,
+        telegram_message_id, julianday(timestamp) AS day, rowid AS insertion_order,
+        CASE WHEN {native_id} <> '' AND {native_id} NOT GLOB '*[^0-9]*'
+             THEN CAST({native_id} AS INTEGER) END AS message_number,
         (is_from_me = 1 OR is_bot_message = 1) AS from_bot,
         round((julianday(timestamp) - julianday(?)) * 86400) AS seconds_from_candidate
     """
@@ -86,6 +111,8 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
 
     def turn(row):
         message = dict(row)
+        for key in ("day", "insertion_order", "message_number"):
+            del message[key]
         if message["thread_id"] is None:
             del message["thread_id"]
         sender = message.pop("sender")
@@ -100,34 +127,43 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
         message["speaker"] = speaker
         return message
 
-    metadata = conn.execute(
-        f"""
-        SELECT {fields}, julianday(timestamp) AS day,
-               rowid AS insertion_order
-        FROM messages WHERE chat_jid = ? AND id = ?
+    ties = list(
+        ordered_turns(
+            conn.execute(
+                f"""
+        SELECT {fields} FROM messages WHERE chat_jid = ?
+          AND julianday(timestamp) = julianday(
+              (SELECT timestamp FROM messages WHERE chat_jid = ? AND id = ?)
+          )
+        ORDER BY rowid
         """,
-        (timestamp, chat, candidate["id"]),
-    ).fetchone()
-    if metadata is None:
-        raise ValueError("Missing replay candidate")
-    target_row = dict(metadata)
-    position = (
-        timestamp,
-        chat,
-        *(target_row.pop(key) for key in ("day", "insertion_order")),
+                (timestamp, chat, chat, candidate["id"]),
+            )
+        )
     )
+    target_index = next((i for i, row in enumerate(ties) if row["id"] == candidate["id"]), None)
+    if target_index is None:
+        raise ValueError("Missing replay candidate")
+    target_row = ties[target_index]
+    position = (timestamp, chat, target_row["day"])
+    earlier_ties = ties[:target_index]
     target = turn(target_row)
     parent = None
     reply_id = target["reply_to_message_id"]
     if reply_id is not None:
-        parents = conn.execute(
-            f"""
-            SELECT {fields} FROM messages WHERE chat_jid = ?
-              AND ({order}) < (?, ?)
-              AND (id = ? OR telegram_message_id = ?) LIMIT 2
-            """,
-            (*position, reply_id, reply_id),
-        ).fetchall()
+        earlier_ids = {row["insertion_order"] for row in earlier_ties}
+        parents = [
+            row
+            for row in conn.execute(
+                f"""
+                SELECT {fields} FROM messages WHERE chat_jid = ?
+                  AND julianday(timestamp) <= ?
+                  AND (id = ? OR telegram_message_id = ?)
+                """,
+                (*position, reply_id, reply_id),
+            )
+            if row["day"] < target_row["day"] or row["insertion_order"] in earlier_ids
+        ]
         # Never attribute an ambiguous native/platform ID collision to one speaker.
         if len(parents) == 1:
             parent = turn(parents[0])
@@ -150,12 +186,12 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     following = conn.execute(
         f"""
         SELECT {fields} FROM messages WHERE chat_jid = ?
-          AND ({order}) > (?, ?)
-        ORDER BY {order}
+          AND julianday(timestamp) > ?
+        ORDER BY day, rowid
         """,
         position,
     )
-    for row in following:
+    for row in chain(ties[target_index + 1 :], ordered_turns(following)):
         message = turn(row)
         reply = message["reply_to_message_id"]
         if reply is not None and reply in (target["id"], target["telegram_message_id"]):
@@ -168,12 +204,13 @@ def evidence(conn, chat, candidate, *, is_main=None, requires_trigger=None):
     preceding = conn.execute(
         f"""
         SELECT {fields} FROM messages WHERE chat_jid = ?
-          AND ({order}) < (?, ?)
-        ORDER BY julianday(timestamp) DESC, rowid DESC LIMIT ?
+          AND julianday(timestamp) < ?
+        ORDER BY day DESC, rowid DESC
         """,
-        (*position, MAX_PRECEDING),
+        position,
     )
-    for row in preceding:
+    lookback = chain(reversed(earlier_ties), ordered_turns(preceding, reverse=True))
+    for row in islice(lookback, MAX_PRECEDING):
         if parent and row["id"] == parent["id"]:
             continue
         message = turn(row)

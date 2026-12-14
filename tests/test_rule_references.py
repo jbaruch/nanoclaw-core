@@ -89,6 +89,7 @@ def assert_skill_commands_run(skill_file, scripts, cwd):
     skill = skill_file.read_text()
     assert "](references/installed-skill-root.md)" in skill
     blocks = re.findall(r"```bash\n(skill_file=.*\npython3 .+)\n```", skill)
+    assert len(blocks) == len(scripts)
     discovered = set()
     for block in blocks:
         assignment, command = block.splitlines()

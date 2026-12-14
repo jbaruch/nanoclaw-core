@@ -24,8 +24,8 @@ def checker(tmp_path, monkeypatch):
     conn.row_factory = sqlite3.Row
     conn.executescript("""
         CREATE TABLE messages (
-            id TEXT, chat_jid TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
-            is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0,
+            id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
+            is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0, thread_id TEXT,
             reply_to_message_id TEXT, telegram_message_id TEXT,
             PRIMARY KEY(id, chat_jid)
         );
@@ -581,6 +581,9 @@ def test_offline_replay_versions_match_live_and_proposed_routes(checker):
         "long_context": False,
         "actions": {"unanswered": "claude", "addressed_inline": "silent", "cant_tell": "silent"},
     }
+    # Fixed chat/message pairs in adjacent buckets 4 and 5 of the audit sample.
+    assert replay.sampled(CHAT, "36") is True
+    assert replay.sampled(CHAT, "126") is False
     unsampled = replay.version("unsampled")
     sampled = replay.version("sampled")
     assert unsampled["question"] == replay.QUESTION
@@ -618,3 +621,97 @@ def test_offline_evidence_keeps_reply_context_and_rejects_overflow(checker, monk
     monkeypatch.setattr(replay, "MAX_JEV_REQUEST_BYTES", replay.request_size(state) - 1)
     with pytest.raises(ValueError, match="Following turns exceed"):
         replay.evidence(conn, CHAT, candidate)
+
+
+def test_offline_reply_beyond_lookback_keeps_speakers_and_late_resolution(checker, monkeypatch):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    message(
+        conn,
+        "original",
+        telegram_message_id="101",
+        timestamp="2025-01-02T11:00:00Z",
+        sender_name="AyeAye",
+        sender="peer-id",
+        content="Which report?",
+    )
+    message(conn, "101", chat_jid="tg:-200", timestamp="2025-01-02T11:05:00Z", is_from_me=1)
+    for i in range(6):
+        message(conn, f"prior-{i}", timestamp="2025-01-02T11:15:00Z", sender="peer-id")
+    message(
+        conn,
+        sender="owner-id",
+        telegram_message_id="202",
+        reply_to_message_id="101",
+        content="AyeAye, send the quarterly report",
+    )
+    message(conn, "b", sender="peer-id", reply_to_message_id="202", content="I can help")
+    for i in range(21):
+        message(conn, f"later-{i}", sender="peer-id", content="Other discussion")
+    message(
+        conn,
+        "result",
+        sender="owner-id",
+        is_from_me=1,
+        timestamp="2025-01-02T11:45:00Z",
+        content="Here is the quarterly report",
+    )
+    message(conn, "other", chat_jid="tg:-200", timestamp="2025-01-02T11:50:00Z")
+    candidate = {"id": "ask", "timestamp": "2025-01-02T11:30:00.000Z"}
+    state = replay.evidence(conn, CHAT, candidate, requires_trigger=True)
+    assert state["complete"] is True
+    assert state["requires_trigger"] is True
+    assert state["candidate"]["speaker"] == "owner"
+    assert state["parent"]["id"] == "original"
+    assert state["parent"]["speaker"] == "human_1"
+    assert state["parent"]["seconds_from_candidate"] == -1800
+    assert len(state["preceding_messages"]) == 5
+    later = state["following_messages"]
+    assert len(later) == 23
+    assert later[0]["replies_to_candidate"] is True
+    assert later[0]["speaker"] == state["parent"]["speaker"]
+    assert later[-1]["speaker"] == "assistant"
+    assert later[-1]["seconds_from_candidate"] == 900
+    assert later[-1]["content"] == "Here is the quarterly report"
+    assert "owner-id" not in json.dumps(state)
+    assert "peer-id" not in json.dumps(state)
+
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_offline_unresolved_reply_never_guesses_parent_or_owner(checker, monkeypatch, collision):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    monkeypatch.delenv("NANOCLAW_OWNER_SENDER_ID", raising=False)
+    early = "2025-01-02T11:00:00Z"
+    message(conn, "101", chat_jid="tg:-200", timestamp=early)
+    if collision:
+        message(conn, "101", timestamp=early, sender="peer")
+        message(conn, "bot", timestamp=early, telegram_message_id="101", is_bot_message=1)
+    message(conn, reply_to_message_id="101", sender="peer", sender_name="owner")
+    candidate = {"id": "ask", "timestamp": "2025-01-02T11:30:00.000Z"}
+    state = replay.evidence(conn, CHAT, candidate)
+    assert state["parent"] is None
+    assert state["complete"] is False
+    assert state["candidate"]["speaker"] == "human_1"
+    assert state["requires_trigger"] is None
+    with pytest.raises(ValueError, match="Missing replay candidate"):
+        replay.evidence(conn, CHAT, {**candidate, "id": "missing"})
+
+
+def test_offline_main_chat_links_bot_parent_and_marks_missing_text(checker, monkeypatch):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    monkeypatch.delenv("NANOCLAW_OWNER_SENDER_ID", raising=False)
+    message(conn, "bot", timestamp="2025-01-02T11:00:00Z", is_bot_message=1)
+    message(conn, reply_to_message_id="bot", thread_id="topic", content="Revise it")
+    message(conn, "later", content=None, reply_to_message_id="ask")
+    candidate = {"id": "ask", "timestamp": "2025-01-02T11:30:00.000Z"}
+    state = replay.evidence(conn, CHAT, candidate, is_main=True, requires_trigger=False)
+    assert state["is_main"] is True
+    assert state["owner_known"] is False
+    assert state["candidate"]["thread_id"] == "topic"
+    assert state["parent"]["speaker"] == "assistant"
+    assert state["preceding_messages"] == []
+    assert state["following_messages"][0]["replies_to_candidate"] is True
+    assert state["complete"] is False

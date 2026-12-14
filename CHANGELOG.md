@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.186 — 2026-12-14
+
+- Merge: CI green; both bots APPROVED at 98b2176d; independent Factory re-review at 98b2176d: no defects. Simplified per the design review (owner precedent): standard Jev client and replay tool, with production behavior unchanged. The new question stays offline until real-case replay and owner approval. (#165)
+
 ## 0.1.185 — 2026-12-12
 
 - Merge: CI green; both bots APPROVED at a8c68cc; independent Factory reviews clean (blockers fixed: host-tab close route, duplicate artifact id, narrow-exception form). Refs jbaruch/nanoclaw#1932. (#164)

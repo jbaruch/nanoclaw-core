@@ -9,16 +9,15 @@ CA; this script holds no key. No request retries or alternate classifiers.
 """
 
 import hashlib
-import http.client
+import importlib.util
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from itertools import chain, groupby, islice
 from pathlib import Path
 
@@ -82,6 +81,7 @@ ACTIONS = {
     "cant_tell": "claude",
 }
 REVIEW_REQUIRED = "review_required"
+STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
@@ -326,43 +326,45 @@ def sampled(chat, message_id):
     return int.from_bytes(digest[:8], "big") % 100 < ADDRESSED_INLINE_SAMPLE_PERCENT
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+@cache
+def load_jev():
+    pinned = os.environ.get("NANOCLAW_JEV_CLIENT_PATH")
+    if pinned is not None:
+        paths = [Path(pinned)]
+    else:
+        # The working directory can belong to an untrusted project.
+        home = Path.home()
+        paths = [
+            home / adapter / "skills/acr__jbaruch__coding-policy__jev/jev-client.py"
+            for adapter in (".claude", ".codex", ".cursor", ".agents")
+        ]
+        paths.append(home / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py")
+
+    for path in paths:
+        if not path.is_absolute():
+            break
+        if any(part.is_symlink() for part in (path, *path.parents)):
+            break
+        if not path.exists() and pinned is None:
+            continue
+        if not path.is_file():
+            break
+        spec = importlib.util.spec_from_file_location("_check_unanswered_jev", path)
+        if spec is None or spec.loader is None:
+            break
+        client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(client)
+        return client
+    raise FileNotFoundError("No usable installed Jev client")
 
 
 def classify(state):
-    request = urllib.request.Request(
-        "https://api.typesafe.ai/v1/systemone",
-        data=encoded({"model": MODEL, "state": state, "questions": {"drop": QUESTION}}),
-        headers={
-            "Content-Type": "application/json",
-            "TypeSafe-Danger-Zone-Long-Context": "true",
-        },
-        method="POST",
-    )
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
-        body = response.read(65_537)
-        if response.status != 200 or len(body) > 65_536:
-            raise ValueError("Jev response status or size outside contract")
-    result = json.loads(body)
-    if not isinstance(result, dict) or result.get("model") != MODEL:
-        raise ValueError("Jev response model outside contract")
-    answers = result.get("answers")
-    answer = answers.get("drop") if isinstance(answers, dict) else None
-    if not isinstance(answer, dict):
-        raise ValueError("Jev response answer outside contract")
-    choice = answer.get("choice")
-    if not isinstance(choice, str) or choice not in QUESTION["criteria"]:
-        raise ValueError("Jev response choice outside contract")
-    confidence = answer.get("confidence")
-    if (
-        isinstance(confidence, bool)
-        or not isinstance(confidence, (int, float))
-        or not 0 <= confidence <= 1
-    ):
-        raise ValueError("Jev response confidence outside contract")
-    return choice, confidence
+    client = load_jev()
+    try:
+        answer = client.ask(state, {"drop": QUESTION}, model=MODEL, long_context=True)["drop"]
+    except client.JevUnavailable as exc:
+        raise ValueError("Jev did not return a usable answer") from exc
+    return answer["choice"], answer["confidence"]
 
 
 def check(conn, chat, now, seen):
@@ -399,11 +401,11 @@ def check(conn, chat, now, seen):
         else:
             try:
                 choice, confidence = classify(state)
-            except (OSError, ValueError, http.client.HTTPException) as exc:
+            except (OSError, ValueError, ImportError, SyntaxError) as exc:
                 # Neither provider bodies nor exception strings are safe to log.
                 print(
                     f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
-                    "check the OneCLI TypeSafe route; sending candidate to Claude",
+                    "check the installed Jev client and OneCLI route; sending candidate to Claude",
                     file=sys.stderr,
                 )
                 choice, confidence = REVIEW_REQUIRED, 0
@@ -446,7 +448,7 @@ def main():
             if (
                 not isinstance(saved, dict)
                 or type(saved.get("schema_version")) is not int
-                or saved["schema_version"] != 1
+                or saved["schema_version"] not in (1, STATE_VERSION)
                 or saved.get("chat_jid") != chat
                 or not isinstance(saved.get("seen"), dict)
                 or not all(
@@ -470,7 +472,7 @@ def main():
         with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
             temporary = Path(out.name)
             try:
-                out.write(encoded({"schema_version": 1, "chat_jid": chat, "seen": seen}))
+                out.write(encoded({"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}))
                 out.flush()
                 os.fsync(out.fileno())
                 os.replace(temporary, STATE_PATH)

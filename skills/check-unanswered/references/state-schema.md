@@ -3,24 +3,35 @@
 `scripts/check-unanswered.py` is the sole reader/writer of
 `/workspace/state/check-unanswered/seen.json`. The host mounts `/workspace/state`
 per group (`jbaruch/nanoclaw`, `src/volume-mounts.ts`). The file is
-`{"schema_version": 1, "chat_jid": "<native chat>", "seen": {"<message id>": "<review result>"}}`.
+`{"schema_version": 2, "chat_jid": "<native chat>", "seen": {"<message id>": "<review result>"}}`.
 The file is one versioned record; `seen` entries belong to that record.
-The reader accepts only integer version 1. Missing or unsupported versions,
-malformed JSON, another chat's state and an unknown `seen` value
-produce an unavailable result without
-rewriting the file. A missing file means no previous results. This script owns
-future schema changes and migrations; there are no accepted older versions.
-The private directory is mode `0700` and the state file is mode `0600`, including
-when replacing an existing record. Writes replace the file atomically.
-Only checked candidates still present in
-the live query are retained.
+The reader accepts integer versions 1 and 2, and the writer emits version 2.
+Missing or unsupported versions, malformed JSON, another chat's state, and
+unknown values produce an unavailable result and leave the file intact. A
+missing file means no previous results. The private directory is mode `0700`
+and the state file is mode `0600`. Writes replace the file atomically.
 
-A seen value records the validated Choice or the `review_required` marker
-when evidence construction or the classifier fails. Prior Choice values remain
-valid. A candidate already in the file is neither classified nor offered
-again while it stays in the live query. The question and routing contract,
-including the owner approval, live beside `QUESTION` in
-`scripts/check-unanswered.py`.
+Version 2 accepts `addressed_inline`, `unanswered`, `cant_tell`, `no_request`,
+and `review_required`. The first four are v4 choices. The last marks an
+evidence or classifier failure offered to Claude. Version 1 accepts the
+same values because the original v4 writer emitted the two new values
+under version 1, alongside the three choices used before v4.
+
+On a successful run the owning script restamps version 1 as version 2,
+retaining the values of candidates still in the live query. Eligible
+recorded candidates are neither classified nor offered again. v4 is the
+only live question. A revert PR that restores the previous question must
+retain the version-aware reader and these deduplication values so deployed
+state remains readable. The approved v4 routes are documented next to
+`QUESTION` in `scripts/check-unanswered.py`.
+
+## Installed Jev client
+
+The cadence uses `jev-client.py` from the installed `jbaruch/coding-policy`
+Jev skill. The trusted launcher can set `NANOCLAW_JEV_CLIENT_PATH` to its
+absolute installed path. With no pin, the script searches the provider's
+documented ACR and Tessl locations under the runtime home. An invalid pin,
+missing install, or symbolic link routes the candidate to Claude review.
 
 Jev and evidence failures offer the candidate for Claude review and write a
 sanitized diagnostic to stderr. Each run starts new requests only within

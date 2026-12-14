@@ -715,3 +715,50 @@ def test_offline_main_chat_links_bot_parent_and_marks_missing_text(checker, monk
     assert state["preceding_messages"] == []
     assert state["following_messages"][0]["replies_to_candidate"] is True
     assert state["complete"] is False
+
+
+@pytest.mark.parametrize("platform_id", [False, True])
+def test_offline_same_second_replies_follow_numeric_telegram_order(checker, platform_id):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    # Insert out of order and make storage IDs disagree with platform order.
+    ids = (
+        ("z", "y", "x", "w", "v", "u") if platform_id else ("98", "99", "100", "101", "102", "103")
+    )
+    for i in (4, 3, 2, 1, 0, 5):
+        fields = {"telegram_message_id": str(98 + i)} if platform_id else {}
+        message(conn, ids[i], reply_to_message_id={2: "99", 3: "100"}.get(i), **fields)
+    candidate = {"id": ids[2], "timestamp": "2025-01-02T11:30:00.000Z"}
+
+    state = replay.evidence(conn, CHAT, candidate)
+
+    assert state["complete"] is True
+    assert state["parent"]["id"] == ids[1]
+    assert [turn["id"] for turn in state["preceding_messages"]] == [ids[0]]
+    assert [turn["id"] for turn in state["following_messages"]] == list(ids[3:])
+    assert state["following_messages"][0]["replies_to_candidate"] is True
+
+    # A future message must never be treated as a parent.
+    conn.execute("UPDATE messages SET reply_to_message_id = '103' WHERE id = ?", (ids[2],))
+    state = replay.evidence(conn, CHAT, candidate)
+    assert state["parent"] is None
+    assert state["complete"] is False
+
+
+def test_offline_replay_serialization_omits_sender_metadata(checker, monkeypatch):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    owner, peer, bot = "12345678901", "12345678902", "12345678903"
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", owner)
+    message(conn, "98", sender=peer, sender_name=peer)
+    message(conn, "99", sender=peer, sender_name=f"{peer} (@peer)")
+    message(conn, "100", sender=owner, sender_name=owner, reply_to_message_id="98")
+    message(conn, "101", sender=bot, sender_name=bot, is_bot_message=1)
+    state = replay.evidence(conn, CHAT, {"id": "100", "timestamp": "2025-01-02T11:30:00.000Z"})
+
+    artifact = json.dumps({"id": "R001", "new_state": state})
+    for private in (owner, peer, bot, "sender", "sender_name"):
+        assert private not in artifact
+    assert state["candidate"]["speaker"] == "owner"
+    assert state["parent"]["speaker"] == state["preceding_messages"][0]["speaker"] == "human_1"
+    assert state["following_messages"][0]["speaker"] == "assistant"

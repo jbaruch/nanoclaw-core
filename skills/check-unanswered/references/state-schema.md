@@ -2,7 +2,7 @@
 
 `scripts/check-unanswered.py` is the sole reader/writer of
 `/workspace/state/check-unanswered/seen.json`. The host mounts `/workspace/state`
-per group (`jbaruch/nanoclaw`, `src/volume-mounts.ts`). The script writes schema version 2 with a native `chat_jid` and a `seen`
+per group (`jbaruch/nanoclaw`, `src/volume-mounts.ts`). The script writes schema version 3 with a native `chat_jid` and a `seen`
 object keyed by message ID. Each entry carries these fields.
 
 | Field | Meaning |
@@ -12,11 +12,13 @@ object keyed by message ID. Each entry carries these fields.
 | `pending` | The candidate is still eligible to be offered to Claude |
 | `review` | Null for unsampled candidates, `pending` for an outstanding sample, or Claude's recorded Choice label |
 | `review_until` | ISO timestamp for expiration of a sampled record, null for other entries |
+| `last_offered` | Positive sequence number for the sample's most recent offer, omitted until its first offer |
 
-The script alone migrates version 1 records. It retains prior Claude
+The script alone migrates version 1 and 2 state. It retains prior Claude
 handoffs. Live candidates with legacy ambiguous labels or silence decisions
 that predate the confidence gate are eligible for reclassification. Existing
-pending routes and sampled reviews are preserved. See `QUESTION_VERSION`
+pending routes and sampled reviews are preserved. Version 2 samples enter
+the queue without an offer sequence. See `QUESTION_VERSION`
 and `load_seen` in the precheck script.
 Invalid state, unsupported versions, or another chat's state exit 1 without
 rewriting the file. A missing file means no previous results.
@@ -38,7 +40,9 @@ Required Claude handoffs have priority over sampled reviews in the output.
 
 The precheck selects a deterministic sample of confident
 `addressed_inline` verdicts using `ADDRESSED_INLINE_SAMPLE_PERCENT`. A sampled candidate can be reoffered
-while it remains live and its review is pending. The receipt command accepts
+while it remains live and its review is pending. The sweep uses the space
+remaining after required handoffs, offering unoffered samples first and
+then rotating retries by their last offer. The receipt command accepts
 a matching known sample in the current chat, and identical receipts are
 idempotent. The skill submits an `unanswered` receipt only after the send
 confirms delivery and leaves the review pending if delivery is unconfirmed. Records contain labels and comparison outcomes along with the

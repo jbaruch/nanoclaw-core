@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
+STATE_SCHEMA_VERSION = 3
 MODEL = "jev-1.14.0"
 # Owner standing approval (2026-12-13) for question version 3 and the pinned model:
 # https://github.com/jbaruch/nanoclaw-core/pull/165#issuecomment-7680796141
@@ -316,6 +317,14 @@ def fits_output(chat, messages):
     return len(encoded(payload)) + 1 <= MAX_OUTPUT_BYTES
 
 
+def handoff_message(chat, candidate, reason):
+    metadata = {"review_reason": reason} if reason != "unanswered" else {}
+    message = {**dict(candidate), **metadata}
+    if reason == "evidence_out_of_bounds" or not fits_output(chat, [message]):
+        return {"id": candidate["id"], **metadata}
+    return message
+
+
 def check(conn, chat, now, seen):
     deadline = time.monotonic() + CLASSIFY_BUDGET_SECONDS
     budget_reported = False
@@ -328,7 +337,6 @@ def check(conn, chat, now, seen):
         if record["review_until"] and datetime.fromisoformat(record["review_until"]) > now
     }
     truncated = False
-    samples_truncated = False
     for candidate in candidates(conn, chat, now):
         mid = candidate["id"]
         record = seen.get(mid)
@@ -353,47 +361,61 @@ def check(conn, chat, now, seen):
         if not record["pending"]:
             continue
 
-        is_sample = record["review"] == "pending"
-        if is_sample and samples_truncated:
+        if record["review"] == "pending":
+            samples.append(mid)
             continue
-        reason = record["label"]
-        metadata = {"review_reason": reason} if reason != "unanswered" else {}
-        message = {**dict(candidate), **metadata}
-        if reason == "evidence_out_of_bounds" or not fits_output(chat, [message]):
-            message = {"id": mid, **metadata}
-        if is_sample:
-            # Keep a bounded prefix of retryable samples for any space left by handoffs.
-            if fits_output(chat, [*samples, message]):
-                samples.append(message)
-            else:
-                samples_truncated = True
-            continue
+        message = handoff_message(chat, candidate, record["label"])
         if not fits_output(chat, [*drops, message]):
             truncated = True
             continue
         drops.append(message)
         current[mid] = {**record, "pending": False}
-    if not truncated:
-        for message in samples:
+    if samples and not truncated:
+        # Offer unseen samples first, then the least recently offered retries.
+        # The stable sort preserves candidate order for unoffered samples.
+        samples.sort(key=lambda mid: current[mid].get("last_offered", 0))
+        offer = 1 + max(record.get("last_offered", 0) for record in current.values())
+        for mid in samples:
+            # Fetch text only when a sample reaches the output queue.
+            candidate = conn.execute(
+                "SELECT id, sender_name, content, timestamp FROM messages "
+                "WHERE chat_jid = ? AND id = ?",
+                (chat, mid),
+            ).fetchone()
+            if candidate is None:
+                continue
+            message = handoff_message(chat, candidate, "addressed_inline")
+            if not fits_output(chat, [message]):
+                truncated = True
+                continue
             if not fits_output(chat, [*drops, message]):
                 truncated = True
                 break
             drops.append(message)
-        truncated = truncated or samples_truncated
+            current[mid] = {**current[mid], "last_offered": offer}
+            offer += 1
     data = {"chat_jid": chat, "messages": drops} if drops else {}
     if truncated:
         data["truncated"] = True
     return {"wake_agent": bool(drops), "data": data}, current
 
 
-def valid_record(record):
-    if not isinstance(record, dict) or set(record) != {
+def valid_record(record, schema_version):
+    required = {
         "label",
         "question_version",
         "pending",
         "review",
         "review_until",
-    }:
+    }
+    allowed = required | {"last_offered"} if schema_version == STATE_SCHEMA_VERSION else required
+    if not isinstance(record, dict) or not required <= record.keys() <= allowed:
+        return False
+    if "last_offered" in record and (
+        type(record["last_offered"]) is not int
+        or record["last_offered"] <= 0
+        or record["review"] is None
+    ):
         return False
     label, version = record["label"], record["question_version"]
     review, until = record["review"], record["review_until"]
@@ -455,7 +477,9 @@ def load_seen(chat):
             for mid, label in seen.items()
             if label == "unanswered"
         }
-    if version == 2 and all(valid_record(record) for record in seen.values()):
+    if version in {2, STATE_SCHEMA_VERSION} and all(
+        valid_record(record, version) for record in seen.values()
+    ):
         # Also recover old records that were already migrated, as well as
         # pre-floor v2 silence. Retain pending handoffs and sampled reviews.
         return {
@@ -475,7 +499,9 @@ def save_seen(chat, seen):
     with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
         temporary = Path(out.name)
         try:
-            out.write(encoded({"schema_version": 2, "chat_jid": chat, "seen": seen}))
+            out.write(
+                encoded({"schema_version": STATE_SCHEMA_VERSION, "chat_jid": chat, "seen": seen})
+            )
             out.flush()
             os.fsync(out.fileno())
             os.replace(temporary, STATE_PATH)

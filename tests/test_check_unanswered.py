@@ -289,6 +289,43 @@ def test_pending_sample_does_not_displace_later_drops(checker, monkeypatch, caps
     assert ask.call_count == 3
 
 
+@pytest.mark.parametrize("legacy_state", [False, True])
+def test_pending_samples_rotate_across_sweeps(checker, monkeypatch, capsys, legacy_state):
+    module, conn = checker
+    monkeypatch.setattr(module, "ADDRESSED_INLINE_SAMPLE_PERCENT", 100)
+    ids = [f"sample-{index}" for index in range(7)]
+    for mid in ids:
+        message(conn, mid, content=mid + "x" * 4200)
+    message(conn, ids[-1], chat_jid="tg:-200", content="Other chat")
+    ask = stub(monkeypatch, module, ["addressed_inline"] * len(ids))
+    if legacy_state:
+        pending = {
+            "label": "addressed_inline",
+            "question_version": 3,
+            "pending": True,
+            "review": "pending",
+            "review_until": (NOW + timedelta(days=7)).isoformat(),
+        }
+        module.STATE_PATH.parent.mkdir()
+        module.STATE_PATH.write_text(
+            json.dumps({"schema_version": 2, "chat_jid": CHAT, "seen": dict.fromkeys(ids, pending)})
+        )
+
+    # Keep every sample pending as failed or prohibited delivery would.
+    for expected in (ids[:5], ids[5:] + ids[:3], ids[3:] + ids[:1]):
+        assert module.main() == 0
+        output = capsys.readouterr().out
+        assert len(output.encode("utf-8")) <= 25_000
+        data = json.loads(output)["data"]
+        assert data["truncated"] is True
+        assert [item["id"] for item in data["messages"]] == expected
+        assert all(item["content"] == item["id"] + "x" * 4200 for item in data["messages"])
+    saved = json.loads(module.STATE_PATH.read_text())
+    assert saved["schema_version"] == 3
+    assert all(record["review"] == "pending" for record in saved["seen"].values())
+    assert ask.call_count == (0 if legacy_state else len(ids))
+
+
 @pytest.mark.parametrize(
     "content", ["Voice transcript: answer please. " * 1000, "🦀" * 8000, '"\\\n' * 5000]
 )
@@ -550,7 +587,7 @@ def test_main_persists_native_chat_state_and_emits_precheck_json(checker, monkey
     assert first["wake_agent"] is True
     assert module.STATE_PATH.is_file()
     assert json.loads(module.STATE_PATH.read_text())["chat_jid"] == CHAT
-    assert json.loads(module.STATE_PATH.read_text())["schema_version"] == 2
+    assert json.loads(module.STATE_PATH.read_text())["schema_version"] == 3
     assert module.main() == 0
     assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
     assert ask.call_count == 1
@@ -619,7 +656,7 @@ def test_main_infrastructure_errors_never_wake_or_create_a_db(
     assert not (tmp_path / "missing.db").exists()
 
 
-@pytest.mark.parametrize("version", [None, 0, 3, True, "1"])
+@pytest.mark.parametrize("version", [None, 0, 4, True, "1"])
 def test_unaccepted_state_version_is_unavailable_before_classification(
     checker, monkeypatch, capsys, version
 ):
@@ -647,6 +684,39 @@ def test_invalid_seen_choice_is_unavailable_before_classification(
     module, conn = checker
     message(conn)
     saved = {"schema_version": 1, "chat_jid": CHAT, "seen": {"ask": choice}}
+    module.STATE_PATH.parent.mkdir()
+    original = json.dumps(saved).encode()
+    module.STATE_PATH.write_bytes(original)
+    ask = stub(monkeypatch, module, ["unanswered"])
+
+    assert module.main() == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["wake_agent"] is False
+    assert "seen-state JSON" in captured.err
+    assert module.STATE_PATH.read_bytes() == original
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize("offer", [0, True, "1"])
+def test_invalid_sample_offer_is_unavailable_before_classification(
+    checker, monkeypatch, capsys, offer
+):
+    module, conn = checker
+    message(conn)
+    saved = {
+        "schema_version": 3,
+        "chat_jid": CHAT,
+        "seen": {
+            "ask": {
+                "label": "addressed_inline",
+                "question_version": 3,
+                "pending": True,
+                "review": "pending",
+                "review_until": (NOW + timedelta(days=7)).isoformat(),
+                "last_offered": offer,
+            }
+        },
+    }
     module.STATE_PATH.parent.mkdir()
     original = json.dumps(saved).encode()
     module.STATE_PATH.write_bytes(original)
@@ -691,7 +761,7 @@ def test_migrates_legacy_labels_and_reclassifies_old_silence(checker, monkeypatc
         ("answered", "jev_low_confidence"),
     ]
     saved = json.loads(module.STATE_PATH.read_text())
-    assert saved["schema_version"] == 2
+    assert saved["schema_version"] == 3
     assert {mid: (row["label"], row["question_version"]) for mid, row in saved["seen"].items()} == {
         "ambiguous": ("no_request", 3),
         "answered": ("jev_low_confidence", 3),

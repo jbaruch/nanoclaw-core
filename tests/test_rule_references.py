@@ -93,7 +93,7 @@ def assert_skill_commands_run(skill_file, scripts, cwd):
     for block in blocks:
         assignment, command = block.splitlines()
         assert assignment == 'skill_file="/absolute/path/to/loaded/SKILL.md"'
-        _, operand, *args = shlex.split(command)
+        _, operand, *_ = shlex.split(command)
         script = Path(operand).name
         discovered.add(script)
         # Supply the loaded path and use a help/guard path that needs no live services.
@@ -101,9 +101,7 @@ def assert_skill_commands_run(skill_file, scripts, cwd):
         invocation += " ".join(command.split(maxsplit=2)[:2])
         env = os.environ.copy()
         env.pop("NANOCLAW_CHAT_JID", None)
-        if script == "check-unanswered.py":
-            invocation += " " + shlex.join(args) if args else ""
-        else:
+        if script != "check-unanswered.py":
             invocation += " --help"
         result = subprocess.run(
             ["bash", "-c", invocation],
@@ -115,8 +113,7 @@ def assert_skill_commands_run(skill_file, scripts, cwd):
         )
         if script == "check-unanswered.py":
             assert result.returncode == 1, result.stderr
-            exit_field = "recorded" if args == ["--record-review"] else "wake_agent"
-            assert json.loads(result.stdout)[exit_field] is False
+            assert json.loads(result.stdout)["wake_agent"] is False
         else:
             assert result.returncode == 0, result.stderr
             assert "usage:" in result.stdout.lower()

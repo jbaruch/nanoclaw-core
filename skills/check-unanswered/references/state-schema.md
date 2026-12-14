@@ -2,54 +2,29 @@
 
 `scripts/check-unanswered.py` is the sole reader/writer of
 `/workspace/state/check-unanswered/seen.json`. The host mounts `/workspace/state`
-per group (`jbaruch/nanoclaw`, `src/volume-mounts.ts`). The script writes schema version 3 with a native `chat_jid` and a `seen`
-object keyed by message ID. Each entry carries these fields.
-
-| Field | Meaning |
-| --- | --- |
-| `label` | Validated Jev Choice or a fixed fallback reason |
-| `question_version` | The question contract that produced the label, using the pinned model in the script |
-| `pending` | The candidate is still eligible to be offered to Claude |
-| `review` | Null for unsampled candidates, `pending` for an outstanding sample, or Claude's recorded Choice label |
-| `review_until` | ISO timestamp for expiration of a sampled record, null for other entries |
-| `last_offered` | Positive sequence number for the sample's most recent offer, omitted until its first offer |
-
-The script alone migrates version 1 and 2 state. It retains prior Claude
-handoffs. Live candidates with legacy ambiguous labels or silence decisions
-that predate the confidence gate are eligible for reclassification. Existing
-pending routes and sampled reviews are preserved. Version 2 samples enter
-the queue without an offer sequence. See `QUESTION_VERSION`
-and `load_seen` in the precheck script.
-Invalid state, unsupported versions, or another chat's state exit 1 without
-rewriting the file. A missing file means no previous results.
+per group (`jbaruch/nanoclaw`, `src/volume-mounts.ts`). The script writes schema version 4 with a native `chat_jid` and a `seen`
+object keyed by message ID. Each record contains a `label` (Jev choice or
+fallback reason) and a boolean `pending` (still queued for Claude).
+The script upgrades deployed v1 state by retaining `unanswered` handoffs
+and reconsidering legacy `addressed_inline` and `cant_tell` silence.
+The intermediate PR schemas v2 and v3 were never deployed. Invalid state,
+unsupported versions, or another chat's state exit 1 without rewriting the
+file. A missing file means no previous results.
 
 The directory is private (mode `0700`). Atomic replacements keep the state
-file at mode `0600`. The precheck and review receipt command share an
-exclusive `seen.lock` file. A sweep returns an unavailable result if the lock
-is busy. Review receipts retry the lock within `RECEIPT_LOCK_WAIT_SECONDS`.
+file at mode `0600`. The sweep uses an exclusive `seen.lock` file and returns
+an unavailable result if another sweep owns it.
 
-Every evaluated candidate records one label. Only `no_request` and unsampled
-`addressed_inline` that pass `MIN_SILENT_CONFIDENCE` stay silent. `unanswered` and
-`cant_tell` go to Claude once, as do the fallback reasons `jev_low_confidence`
-(a missing or below-threshold score on a verdict that could stay silent),
-`jev_invalid`, `jev_unavailable`, and `evidence_out_of_bounds`. Diagnostics
-omit provider bodies and message text. Time-budget deferrals haven't received
-a verdict yet.
-A verdict deferred by the output bound stays pending without another Jev call.
-Required Claude handoffs have priority over sampled reviews in the output.
+Only confident `no_request` and unsampled confident `addressed_inline`
+stay silent. Claude receives all other choices and the fallback reasons
+`jev_low_confidence`, `jev_invalid`, `jev_unavailable`, and
+`evidence_out_of_bounds`. Sampling uses the deterministic
+`sampled(chat, message_id)` predicate on confident `addressed_inline` verdicts.
 
-The precheck selects a deterministic sample of confident
-`addressed_inline` verdicts using `ADDRESSED_INLINE_SAMPLE_PERCENT`. A sampled candidate can be reoffered
-while it remains live and its review is pending. The sweep uses the space
-remaining after required handoffs, offering unoffered samples first and
-then rotating retries by their last offer. The receipt command accepts
-a matching known sample in the current chat, and identical receipts are
-idempotent. The skill submits an `unanswered` receipt only after the send
-confirms delivery and leaves the review pending if delivery is unconfirmed. Records contain labels and comparison outcomes along with the
-message ID and routing metadata. A sample remains available through its
-`review_until` deadline even if the candidate leaves the live query. See
-`REVIEW_RETENTION` in the precheck script. Other records expire when the
-candidate leaves the query.
+The precheck emits IDs and reasons in candidate order within one output
+bound. Overflow stays pending until a later sweep without another Jev call.
+An emitted handoff is consumed even if Claude's turn is interrupted.
+Records expire when the candidate leaves the live query.
 
 This is a core per-group cadence, as required by the owner's
 [placement ruling](https://github.com/jbaruch/nanoclaw-core/issues/110#issuecomment-6843296921).
@@ -87,30 +62,38 @@ turns provide optional context and can be clipped or omitted. A false
 `complete` flag means some evidence was missing or clipped. Missing reply metadata on an ordinary
 unthreaded message is valid.
 
-Run the operator replay from the checkout with the installed
-coding-policy Jev skill (see its [Replay and Audit contract](https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#replay-and-audit)).
-Use a trusted absolute path to that skill directory.
+The precheck uses coding-policy's installed `jev-client.py` with long context.
+A trusted host launcher can set `NANOCLAW_JEV_CLIENT` to the absolute installed
+client path. Otherwise the precheck checks the documented ACR directories and
+then the Tessl plugin directory under the host user's home. The same precheck
+can run in worker checkouts, so lookup always skips the project tree. Missing
+or unusable installations route to Claude as `jev_unavailable`.
+
+Run the operator replay using the installed coding-policy Jev skill's
+[unmodified replay tool](https://github.com/jbaruch/coding-policy/blob/v0.10.91/skills/jev/references/question-quality.md#replay-and-audit).
 
 ```bash
-python3 skills/check-unanswered/scripts/replay-jev.py \
-  --jev-skill-dir "${jev_skill_dir}" --cases recorded-cases.jsonl
+python3 "${jev_skill_dir}/jev-replay.py" --old base.json --new current-unsampled.json --cases unsampled.jsonl
+python3 "${jev_skill_dir}/jev-replay.py" --old base.json --new current-sampled.json --cases sampled.jsonl
 ```
 
-Each case has an `id` and paired `old_state` and `new_state` objects for the
-same observation. Use approved recordings that contain both bounded snapshots.
-The previous version is PR 165's base `34ccba7`. Its state includes the
-assistant, candidate, following messages, and completeness flag. The base
-question offers three choices and wakes Claude only for `unanswered`.
-The provider replay uses long context on both sides and calls TypeSafe
-without running the cadence or sending messages. Exit 0 means every case was compared. Exit 1 reports unavailable
-answers, and exit 2 reports an input error. Resolve incomplete comparisons
-before rollout and review every reported flip.
+Extract the exact `MODEL` and `QUESTION` from the base
+(`34ccba705e8304a0343e014f882047230d7c70a4`) and current precheck for their
+version documents' `model` and `question` fields. The base action map sends
+`unanswered` to `claude` and sends `addressed_inline` and `cant_tell` to
+`silent`. Both current documents set `min_confidence` to 0.70, map
+`no_request` to `silent`, and map `unanswered` and `cant_tell` to `claude`.
+Map `addressed_inline` to `claude` in the sampled document and `silent` in
+the unsampled document. Interpret the replay tool's `low_confidence` route
+as `claude`.
 
-The provider reports `low_confidence` for any choice below the floor. This
-means Claude review for silence choices. Choices already routed to Claude
-still go to Claude. For a confident `addressed_inline` result, apply
-the precheck's `sampled(chat, message_id)` to the recording's chat and native
-message ID. The current export's `sampled_inline_review` action surfaces these
-cases even when the choice is unchanged. Record a Claude handoff when
-`sampled` returns true and silence when it returns false. Keep the native
-identifiers available locally for this review, keyed by the replay case ID.
+Use approved real paired recordings whose requests fit standard context,
+where the long-context header has equivalent behavior. Each JSONL case
+carries an `id` and the exact bounded `old_state` and `new_state` for the
+same observation. Partition the cases by applying `sampled(chat, message_id)`
+to each recording's native chat and message ID. Larger pairs require a
+provider replay tool that supports long context.
+
+Exit 0 means every case was compared, exit 1 reports unavailable answers,
+and exit 2 reports input errors. Complete both comparisons and review every
+reported flip before rollout.

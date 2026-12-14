@@ -10,19 +10,19 @@ CA; this script holds no key. No request retries or alternate classifiers.
 
 import fcntl
 import hashlib
-import http.client
+import importlib.util
 import json
 import os
 import sqlite3
 import sys
 import tempfile
 import time
-import urllib.request
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from pathlib import Path
 
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
-STATE_SCHEMA_VERSION = 3
+STATE_SCHEMA_VERSION = 4
 MODEL = "jev-1.14.0"
 # Owner standing approval (2026-12-13) for question version 3 and the pinned model:
 # https://github.com/jbaruch/nanoclaw-core/pull/165#issuecomment-7680796141
@@ -36,8 +36,6 @@ QUESTION_VERSION = 3
 MIN_SILENT_CONFIDENCE = 0.70
 SILENT_CHOICES = {"no_request", "addressed_inline"}
 ADDRESSED_INLINE_SAMPLE_PERCENT = 5
-REVIEW_RETENTION = timedelta(days=7)
-REVIEW_OUTCOMES = {"addressed_inline", "unanswered", "no_request", "cant_tell"}
 LEGACY_CHOICES = {"addressed_inline", "unanswered", "cant_tell"}
 QUESTION = {
     "type": "choice",
@@ -92,9 +90,6 @@ MAX_JEV_REQUEST_BYTES = 262_000 - 8_192
 MAX_OUTPUT_BYTES = 25_000
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
-# Let a concurrent sweep use its full classification budget, last request and DB wait.
-RECEIPT_LOCK_WAIT_SECONDS = 150
-RECEIPT_LOCK_POLL_SECONDS = 0.25
 # The default session answers without a progress reaction, often over several
 # minutes. Leave its turn alone; a real drop is still recovered within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
@@ -162,8 +157,13 @@ def candidates(conn, chat, now):
         offset += 50
 
 
-def jev_body(state, question):
-    return encoded({"model": MODEL, "state": state, "questions": {"drop": question}})
+def jev_size(value):
+    # Match the standard client's JSON encoding, including separator spaces.
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
+def request_size(state):
+    return jev_size({"model": MODEL, "state": state, "questions": {"drop": QUESTION}})
 
 
 def evidence(conn, chat, candidate):
@@ -193,7 +193,7 @@ def evidence(conn, chat, candidate):
         "following_messages": [],
         "complete": metadata is not None and len(preceding) <= MAX_PRECEDING,
     }
-    required_bytes = len(jev_body(state, QUESTION))
+    required_bytes = request_size(state)
     if required_bytes > MAX_JEV_REQUEST_BYTES:
         raise ValueError("Candidate exceeds the Jev request budget")
     following = conn.execute(
@@ -207,7 +207,7 @@ def evidence(conn, chat, candidate):
     )
     for row in following:
         message = dict(row)
-        required_bytes += len(encoded(message)) + bool(state["following_messages"])
+        required_bytes += jev_size(message) + 2 * bool(state["following_messages"])
         if required_bytes > MAX_JEV_REQUEST_BYTES:
             raise ValueError("Following turns exceed the Jev request budget")
         state["following_messages"].append(message)
@@ -236,59 +236,62 @@ def evidence(conn, chat, candidate):
         )
         for message in messages
     )
-    while state["preceding_messages"] and len(jev_body(state, QUESTION)) > MAX_JEV_REQUEST_BYTES:
+    while state["preceding_messages"] and request_size(state) > MAX_JEV_REQUEST_BYTES:
         state["complete"] = False
         state["preceding_messages"].pop(0)
-    if len(jev_body(state, QUESTION)) > MAX_JEV_REQUEST_BYTES:
+    if request_size(state) > MAX_JEV_REQUEST_BYTES:
         raise ValueError("Evidence exceeds the Jev request budget")
     return state
 
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+def client_path():
+    # A trusted launcher may pin an installed client before task input exists.
+    # Worker checkouts may be untrusted, so never search the project root.
+    pinned = os.environ.get("NANOCLAW_JEV_CLIENT")
+    if pinned is not None:
+        return Path(pinned)
+    home = Path.home()
+    skill = "acr__jbaruch__coding-policy__jev"
+    for adapter in (".claude", ".codex", ".cursor", ".agents"):
+        directory = home / adapter / "skills" / skill
+        if directory.exists() or directory.is_symlink():
+            return directory / "jev-client.py"
+    return home / ".tessl/plugins/jbaruch/coding-policy/skills/jev/jev-client.py"
 
 
-def ask_jev(state, question):
-    request = urllib.request.Request(
-        "https://api.typesafe.ai/v1/systemone",
-        data=jev_body(state, question),
-        headers={
-            "Content-Type": "application/json",
-            "TypeSafe-Danger-Zone-Long-Context": "true",
-        },
-        method="POST",
-    )
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=20) as response:
-        body = response.read(65_537)
-        if response.status != 200:
-            raise OSError("Jev HTTP request failed")
-        if len(body) > 65_536:
-            raise ValueError("Jev response size outside contract")
-    result = json.loads(body)
-    if not isinstance(result, dict) or result.get("model") != MODEL:
-        raise ValueError("Jev response model outside contract")
-    answers = result.get("answers")
-    answer = answers.get("drop") if isinstance(answers, dict) else None
-    if not isinstance(answer, dict):
-        raise ValueError("Jev response answer outside contract")
-    choice = answer.get("choice")
-    if not isinstance(choice, str) or choice not in question["criteria"]:
-        raise ValueError("Jev response choice outside contract")
-    confidence = answer.get("confidence")
-    if confidence is not None and (
-        type(confidence) not in (int, float) or not 0 <= confidence <= 1
-    ):
-        raise ValueError("Jev response confidence outside contract")
-    return {"verdict": choice, "confidence": confidence}
+@cache
+def load_jev():
+    path = client_path()
+    if not path.is_absolute() or path.resolve() != path or not path.is_file():
+        raise ImportError("Install or pin the coding-policy Jev client")
+    spec = importlib.util.spec_from_file_location("check_unanswered_jev", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("Cannot load the installed coding-policy Jev client")
+    jev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(jev)
+    if not callable(getattr(jev, "ask", None)) or not hasattr(jev, "JevUnavailable"):
+        raise ImportError("Invalid installed coding-policy Jev client")
+    return jev
 
 
 def classify(state):
-    result = ask_jev(state, QUESTION)
-    label, confidence = result["verdict"], result["confidence"]
-    if label in SILENT_CHOICES and (confidence is None or confidence < MIN_SILENT_CONFIDENCE):
+    try:
+        jev = load_jev()
+    except (ImportError, OSError, RuntimeError, SyntaxError, ValueError):
+        print("check-unanswered: Jev client unavailable; install coding-policy", file=sys.stderr)
+        return "jev_unavailable"
+
+    try:
+        answer = jev.ask(state, {"drop": QUESTION}, model=MODEL, long_context=True)["drop"]
+    except jev.JevUnavailable as exc:
+        print(f"check-unanswered: Jev: {exc}", file=sys.stderr)
+        return "jev_unavailable" if exc.outage else "jev_invalid"
+    except ValueError:
+        print("check-unanswered: invalid Jev request", file=sys.stderr)
+        return "jev_invalid"
+    if answer["confidence"] < MIN_SILENT_CONFIDENCE:
         return "jev_low_confidence"
-    return label
+    return answer["choice"]
 
 
 def sampled(chat, message_id):
@@ -296,177 +299,58 @@ def sampled(chat, message_id):
     return int.from_bytes(digest[:8], "big") % 100 < ADDRESSED_INLINE_SAMPLE_PERCENT
 
 
-def disposition(conn, chat, candidate, now):
+def disposition(conn, chat, candidate):
     try:
         state = evidence(conn, chat, candidate)
     except ValueError:
         print("check-unanswered: candidate evidence exceeds Jev input bound", file=sys.stderr)
         label = "evidence_out_of_bounds"
     else:
-        try:
-            label = classify(state)
-        except (ValueError, RecursionError):
-            label = "jev_invalid"
-            print(
-                "check-unanswered: invalid Jev response; check the pinned contract", file=sys.stderr
-            )
-        except (OSError, http.client.HTTPException) as exc:
-            label = "jev_unavailable"
-            print(
-                f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
-                "check the OneCLI TypeSafe route",
-                file=sys.stderr,
-            )
-
-    review = None
-    if label == "addressed_inline" and sampled(chat, candidate["id"]):
-        review = "pending"
+        label = classify(state)
     return {
         "label": label,
-        "question_version": QUESTION_VERSION,
-        "pending": label not in SILENT_CHOICES or review is not None,
-        "review": review,
-        "review_until": (now + REVIEW_RETENTION).isoformat() if review else None,
+        "pending": label not in SILENT_CHOICES
+        or (label == "addressed_inline" and sampled(chat, candidate["id"])),
     }
-
-
-def fits_output(chat, messages):
-    payload = {
-        "wake_agent": True,
-        "data": {"chat_jid": chat, "messages": messages, "truncated": True},
-    }
-    return len(encoded(payload)) + 1 <= MAX_OUTPUT_BYTES
-
-
-def handoff_message(chat, candidate, reason):
-    metadata = {"review_reason": reason} if reason != "unanswered" else {}
-    message = {**dict(candidate), **metadata}
-    if reason == "evidence_out_of_bounds" or not fits_output(chat, [message]):
-        return {"id": candidate["id"], **metadata}
-    return message
 
 
 def check(conn, chat, now, seen):
     deadline = time.monotonic() + CLASSIFY_BUDGET_SECONDS
     budget_reported = False
-    drops = []
-    samples = []
-    # Preserve sampled comparisons even if a reply removes the live candidate.
-    current = {
-        mid: record
-        for mid, record in seen.items()
-        if record["review_until"] and datetime.fromisoformat(record["review_until"]) > now
-    }
+    messages = []
+    data = {"chat_jid": chat, "messages": messages, "truncated": True}
+    payload = {"wake_agent": True, "data": data}
+    current = {}
     truncated = False
     for candidate in candidates(conn, chat, now):
         mid = candidate["id"]
         record = seen.get(mid)
-        if record is not None:
-            current[mid] = record
-        if record is not None and not record["pending"]:
-            continue
-        if record is None and time.monotonic() >= deadline:
-            if not budget_reported:
-                print(
-                    "check-unanswered: Jev time budget reached; "
-                    "remaining candidates deferred to the next run",
-                    file=sys.stderr,
-                )
-                budget_reported = True
-            continue
         if record is None:
-            record = disposition(conn, chat, candidate, now)
+            if time.monotonic() >= deadline:
+                if not budget_reported:
+                    print(
+                        "check-unanswered: Jev time budget reached; "
+                        "remaining candidates deferred to the next run",
+                        file=sys.stderr,
+                    )
+                    budget_reported = True
+                continue
+            record = disposition(conn, chat, candidate)
         current[mid] = record
-        if not record["pending"]:
+        if not record["pending"] or truncated:
             continue
-
-        if record["review"] == "pending":
-            samples.append(mid)
-            continue
-        if truncated:
-            continue
-        message = handoff_message(chat, candidate, record["label"])
-        if not fits_output(chat, [*drops, message]):
+        messages.append({"id": mid, "review_reason": record["label"]})
+        if len(encoded(payload)) + 1 > MAX_OUTPUT_BYTES:
+            messages.pop()
             truncated = True
             continue
-        drops.append(message)
         current[mid] = {**record, "pending": False}
-    if samples:
-        # Offer unseen samples first, then the least recently offered retries.
-        # The stable sort preserves candidate order for unoffered samples.
-        samples.sort(key=lambda mid: current[mid].get("last_offered", 0))
-        offer = 1 + max(record.get("last_offered", 0) for record in current.values())
-        for mid in samples:
-            # Fetch text only when a sample reaches the output queue.
-            candidate = conn.execute(
-                "SELECT id, sender_name, content, timestamp FROM messages "
-                "WHERE chat_jid = ? AND id = ?",
-                (chat, mid),
-            ).fetchone()
-            if candidate is None:
-                continue
-            message = handoff_message(chat, candidate, "addressed_inline")
-            if not fits_output(chat, [*drops, message]):
-                truncated = True
-                continue
-            drops.append(message)
-            current[mid] = {**current[mid], "last_offered": offer}
-            offer += 1
-    data = {"chat_jid": chat, "messages": drops} if drops else {}
-    if truncated:
-        data["truncated"] = True
-    return {"wake_agent": bool(drops), "data": data}, current
-
-
-def valid_record(record, schema_version):
-    required = {
-        "label",
-        "question_version",
-        "pending",
-        "review",
-        "review_until",
-    }
-    allowed = required | {"last_offered"} if schema_version == STATE_SCHEMA_VERSION else required
-    if not isinstance(record, dict) or not required <= record.keys() <= allowed:
-        return False
-    if "last_offered" in record and (
-        type(record["last_offered"]) is not int
-        or record["last_offered"] <= 0
-        or record["review"] is None
-    ):
-        return False
-    label, version = record["label"], record["question_version"]
-    review, until = record["review"], record["review_until"]
-    if (
-        not isinstance(label, str)
-        or type(version) is not int
-        or type(record["pending"]) is not bool
-    ):
-        return False
-    if version == 1:
-        return (
-            label in {"unanswered", "addressed_inline"}
-            and not record["pending"]
-            and review is None
-            and until is None
-        )
-    if version not in {2, QUESTION_VERSION} or label not in {
-        *QUESTION["criteria"],
-        *FALLBACK_REASONS,
-    }:
-        return False
-    if review is None:
-        return until is None and (
-            not record["pending"] or label not in {"addressed_inline", "no_request"}
-        )
-    return (
-        label == "addressed_inline"
-        and isinstance(review, str)
-        and review in {*REVIEW_OUTCOMES, "pending"}
-        and record["pending"] == (review == "pending")
-        and isinstance(until, str)
-        and datetime.fromisoformat(until).utcoffset() is not None
-    )
+    if not truncated:
+        del data["truncated"]
+    if not messages and not truncated:
+        return {"wake_agent": False, "data": {}}, current
+    payload["wake_agent"] = bool(messages)
+    return payload, current
 
 
 def load_seen(chat):
@@ -485,34 +369,22 @@ def load_seen(chat):
     if version == 1 and all(
         isinstance(label, str) and label in LEGACY_CHOICES for label in seen.values()
     ):
-        # Only the legacy Claude handoff is definitive. Other v1 labels
-        # either conflated uncertainty and no request or predate the silence floor.
         return {
-            mid: {
-                "label": label,
-                "question_version": 1,
-                "pending": False,
-                "review": None,
-                "review_until": None,
-            }
+            mid: {"label": label, "pending": False}
             for mid, label in seen.items()
             if label == "unanswered"
         }
-    if version in {2, STATE_SCHEMA_VERSION} and all(
-        valid_record(record, version) for record in seen.values()
+    labels = {*QUESTION["criteria"], *FALLBACK_REASONS}
+    if version == STATE_SCHEMA_VERSION and all(
+        isinstance(record, dict)
+        and set(record) == {"label", "pending"}
+        and isinstance(record["label"], str)
+        and record["label"] in labels
+        and type(record["pending"]) is bool
+        and not (record["label"] == "no_request" and record["pending"])
+        for record in seen.values()
     ):
-        # Also recover old records that were already migrated, as well as
-        # pre-floor v2 silence. Retain pending handoffs and sampled reviews.
-        return {
-            mid: record
-            for mid, record in seen.items()
-            if not (
-                record["question_version"] < QUESTION_VERSION
-                and record["label"] in SILENT_CHOICES
-                and record["review"] is None
-                and not record["pending"]
-            )
-        }
+        return seen
     raise ValueError("Invalid seen-state")
 
 
@@ -530,89 +402,34 @@ def save_seen(chat, seen):
             temporary.unlink(missing_ok=True)
 
 
-def record_review(seen, chat, now, receipt):
-    if not isinstance(receipt, dict) or set(receipt) != {"chat_jid", "id", "outcome"}:
-        raise ValueError("Invalid review receipt")
-    mid, outcome = receipt["id"], receipt["outcome"]
-    if (
-        receipt["chat_jid"] != chat
-        or not isinstance(mid, str)
-        or not isinstance(outcome, str)
-        or outcome not in REVIEW_OUTCOMES
-    ):
-        raise ValueError("Invalid review receipt")
-    record = seen.get(mid)
-    if (
-        record is None
-        or record["review"] not in {"pending", outcome}
-        or datetime.fromisoformat(record["review_until"]) <= now
-    ):
-        raise ValueError("Review receipt has no matching pending or identical review")
-    seen[mid] = {**record, "review": outcome, "pending": False}
-
-
-def acquire_state_lock(lock, review_mode):
-    deadline = time.monotonic() + RECEIPT_LOCK_WAIT_SECONDS
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return
-        except BlockingIOError:
-            remaining = deadline - time.monotonic()
-            if not review_mode or remaining <= 0:
-                raise
-            time.sleep(min(RECEIPT_LOCK_POLL_SECONDS, remaining))
-
-
 def main():
-    review_mode = sys.argv[1:] == ["--record-review"]
     try:
         chat = os.environ.get("NANOCLAW_CHAT_JID")
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
         STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         STATE_PATH.parent.chmod(0o700)
-        # A stable lock serializes both writers across atomic state replacements.
         with STATE_PATH.with_suffix(".lock").open("a") as lock:
-            acquire_state_lock(lock, review_mode)
-            now = datetime.now(timezone.utc)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             seen = load_seen(chat)
-            if review_mode:
-                raw_receipt = sys.stdin.read(MAX_OUTPUT_BYTES + 1)
-                if len(raw_receipt.encode("utf-8")) > MAX_OUTPUT_BYTES:
-                    raise ValueError("Review receipt exceeds input bound")
-                record_review(seen, chat, now, json.loads(raw_receipt))
-                payload = {"recorded": True}
-            else:
-                db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
-                conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-                conn.row_factory = sqlite3.Row
-                try:
-                    payload, seen = check(conn, chat, now, seen)
-                finally:
-                    conn.close()
+            db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
+            conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            try:
+                payload, seen = check(conn, chat, datetime.now(timezone.utc), seen)
+            finally:
+                conn.close()
             save_seen(chat, seen)
     except (OSError, ValueError, RecursionError, sqlite3.Error) as exc:
-        # Do not echo untrusted DB/state/provider text through scheduler notices.
+        # Do not echo untrusted DB/state text through scheduler notices.
         error = (
             f"check-unanswered unavailable ({type(exc).__name__}); verify native "
             "NANOCLAW_CHAT_JID, messages.db schema/read access and seen-state JSON"
         )
-        if review_mode:
-            error = (
-                f"check-unanswered review unavailable ({type(exc).__name__}); "
-                "verify the review receipt and current chat's seen-state JSON"
-            )
         if isinstance(exc, BlockingIOError):
-            error = "check-unanswered state is busy with another sweep or review"
+            error = "check-unanswered state is busy with another sweep"
         print(error, file=sys.stderr)
-        print(
-            json.dumps(
-                {"recorded": False, "error": error}
-                if review_mode
-                else {"wake_agent": False, "data": {"error": error}}
-            )
-        )
+        print(json.dumps({"wake_agent": False, "data": {"error": error}}))
         return 1
     print(encoded(payload).decode("utf-8"))
     return 0

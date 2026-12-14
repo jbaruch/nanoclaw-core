@@ -53,11 +53,17 @@ Untrusted groups receive the host's current-chat filtered snapshot from
 file/schema or failed query exits 1 with an unavailable payload, never a
 successful empty read.
 
-## Offline Jev replay
+## Live Jev replay of recorded cases
 
 The cadence and explicit checks use the deployed question and routing.
-For operator replay, `scripts/replay-version.py` exports one JSON version
-document to stdout. Run it from the trusted checkout:
+From the trusted checkout, run `scripts/replay-version.py` with one positional
+argument: `live`, `unsampled`, or `sampled`. It reads the sibling
+`check-unanswered.py` for `live` and writes one version JSON document to
+stdout with the model, question, long-context setting, action map and any
+confidence floor. It exits 0 on success, 2 for missing or invalid arguments,
+and 1 if export raises an unhandled error, with diagnostics on stderr.
+The exporter makes no API calls and changes no database, state or files.
+The shell redirections below create or overwrite the JSON files.
 
 ```bash
 python3 skills/check-unanswered/scripts/replay-version.py live > live.json
@@ -74,15 +80,21 @@ by native chat and message IDs. A proposed evidence budget error raises
 `ValueError` before classification. Record those cases separately for
 review.
 
-Run the installed coding-policy `jev-replay.py` from v0.10.96 or later:
+Run the provider-owned `jev-replay.py` from coding-policy v0.10.96 or later.
+Pass the two version JSON files via `--old` and `--new` and the paired
+recordings via `--cases`. It sends two live TypeSafe requests per case, one
+per version, transmitting the recorded evidence and consuming API calls.
+It makes no local state changes.
 
 ```bash
 python3 "${jev_skill_dir}/jev-replay.py" --old live.json --new proposed-unsampled.json --cases unsampled.jsonl
 python3 "${jev_skill_dir}/jev-replay.py" --old live.json --new proposed-sampled.json --cases sampled.jsonl
 ```
 
-The provider reports `low_confidence` for proposed unsure handoffs to Claude.
-Exit 0 means every case was compared, exit 1 reports unavailable answers,
-and exit 2 reports input errors. Before changing production, record both
+The JSON report on stdout contains `cases`, `compared`, `flips` and
+`unavailable`. The provider reports `low_confidence` for proposed unsure
+handoffs to Claude. Exit 0 means every case was compared. Exit 1 returns an
+incomplete report and an unavailable-answer diagnostic on stderr. Exit 2
+reports input errors on stderr without a JSON report. Before changing production, record both
 successful comparisons, review every flip, and obtain standing approval for
 the proposed question, model, and routes.

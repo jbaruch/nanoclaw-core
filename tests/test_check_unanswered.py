@@ -549,3 +549,72 @@ def test_invalid_seen_choice_is_unavailable_before_classification(
     assert "seen-state JSON" in captured.err
     assert module.STATE_PATH.read_bytes() == original
     ask.assert_not_called()
+
+
+def test_live_cadence_uses_approved_choice_without_confidence_gate(checker, monkeypatch, capsys):
+    module, conn = checker
+    message(conn)
+    result = jev_response(module)
+    result["answers"]["drop"]["confidence"] = 0.01
+    opener = transport(monkeypatch, module, json.dumps(result).encode())
+
+    assert module.main() == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["wake_agent"] is True
+    assert [row["id"] for row in payload["data"]["messages"]] == ["ask"]
+    opener.open.assert_called_once()
+    request = opener.open.call_args.args[0]
+    assert request.header_items() == [("Content-type", "application/json")]
+    assert json.loads(module.STATE_PATH.read_text()) == {
+        "schema_version": 1,
+        "chat_jid": CHAT,
+        "seen": {"ask": "unanswered"},
+    }
+
+
+def test_offline_replay_versions_match_live_and_proposed_routes(checker):
+    module, _ = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    assert replay.version("live") == {
+        "model": module.MODEL,
+        "question": module.QUESTION,
+        "long_context": False,
+        "actions": {"unanswered": "claude", "addressed_inline": "silent", "cant_tell": "silent"},
+    }
+    unsampled = replay.version("unsampled")
+    sampled = replay.version("sampled")
+    assert unsampled["question"] == replay.QUESTION
+    assert set(unsampled["question"]["criteria"]) == set(unsampled["actions"])
+    assert unsampled["long_context"] is True
+    assert unsampled["min_confidence"] == 0.70
+    assert unsampled["actions"] == {
+        "unanswered": "claude",
+        "addressed_inline": "silent",
+        "no_request": "silent",
+        "cant_tell": "claude",
+    }
+    assert sampled == {
+        **unsampled,
+        "actions": {**unsampled["actions"], "addressed_inline": "claude"},
+    }
+
+
+def test_offline_evidence_keeps_reply_context_and_rejects_overflow(checker, monkeypatch):
+    _, conn = checker
+    replay = _load("replay_version", "skills/check-unanswered/scripts/replay-version.py")
+    message(conn, "parent", timestamp="2025-01-02T11:25:00Z")
+    message(conn, reply_to_message_id="parent")
+    message(conn, "reply", reply_to_message_id="ask", is_bot_message=1)
+    candidate = conn.execute(
+        "SELECT id, sender_name, content, timestamp FROM messages WHERE chat_jid = ? AND id = ?",
+        (CHAT, "parent"),
+    ).fetchone()
+
+    state = replay.evidence(conn, CHAT, candidate)
+    assert state["complete"] is True
+    assert state["following_messages"][0]["reply_to_message_id"] == "parent"
+    assert state["following_messages"][1]["from_bot"] == 1
+
+    monkeypatch.setattr(replay, "MAX_JEV_REQUEST_BYTES", replay.request_size(state) - 1)
+    with pytest.raises(ValueError, match="Following turns exceed"):
+        replay.evidence(conn, CHAT, candidate)

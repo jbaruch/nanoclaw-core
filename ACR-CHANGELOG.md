@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.183 — 2026-12-13
+
+- Add offline replay inputs for the proposed check-unanswered classifier. Keep the deployed cadence behavior.
+
 ## 0.1.182
 
 - Close Host-opened task tabs through `close_task_browser_tab` and accept its verified `{"closed":true}` result.

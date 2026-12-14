@@ -289,6 +289,32 @@ def test_pending_sample_does_not_displace_later_drops(checker, monkeypatch, caps
     assert ask.call_count == 3
 
 
+def test_deferred_drop_leaves_room_for_smaller_sample(checker, monkeypatch, capsys):
+    module, conn = checker
+    monkeypatch.setattr(module, "MAX_OUTPUT_BYTES", 5000)
+    monkeypatch.setattr(module, "ADDRESSED_INLINE_SAMPLE_PERCENT", 100)
+    for mid in ("a-drop", "b-drop", "c-large-sample"):
+        message(conn, mid, content="x" * 3800)
+    message(conn, "d-small-sample")
+    ask = stub(
+        monkeypatch, module, ["unanswered", "unanswered", "addressed_inline", "addressed_inline"]
+    )
+
+    for expected in (
+        ["a-drop", "d-small-sample"],
+        ["b-drop", "d-small-sample"],
+        ["c-large-sample", "d-small-sample"],
+    ):
+        assert module.main() == 0
+        output = capsys.readouterr().out
+        assert len(output.encode("utf-8")) <= 5000
+        data = json.loads(output)["data"]
+        assert [item["id"] for item in data["messages"]] == expected
+        assert data.get("truncated", False) is (expected[0] != "c-large-sample")
+        assert data["messages"][1]["review_reason"] == "addressed_inline"
+    assert ask.call_count == 4
+
+
 @pytest.mark.parametrize("legacy_state", [False, True])
 def test_pending_samples_rotate_across_sweeps(checker, monkeypatch, capsys, legacy_state):
     module, conn = checker

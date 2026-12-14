@@ -344,8 +344,6 @@ def check(conn, chat, now, seen):
             current[mid] = record
         if record is not None and not record["pending"]:
             continue
-        if truncated:
-            continue
         if record is None and time.monotonic() >= deadline:
             if not budget_reported:
                 print(
@@ -364,13 +362,15 @@ def check(conn, chat, now, seen):
         if record["review"] == "pending":
             samples.append(mid)
             continue
+        if truncated:
+            continue
         message = handoff_message(chat, candidate, record["label"])
         if not fits_output(chat, [*drops, message]):
             truncated = True
             continue
         drops.append(message)
         current[mid] = {**record, "pending": False}
-    if samples and not truncated:
+    if samples:
         # Offer unseen samples first, then the least recently offered retries.
         # The stable sort preserves candidate order for unoffered samples.
         samples.sort(key=lambda mid: current[mid].get("last_offered", 0))
@@ -385,12 +385,9 @@ def check(conn, chat, now, seen):
             if candidate is None:
                 continue
             message = handoff_message(chat, candidate, "addressed_inline")
-            if not fits_output(chat, [message]):
-                truncated = True
-                continue
             if not fits_output(chat, [*drops, message]):
                 truncated = True
-                break
+                continue
             drops.append(message)
             current[mid] = {**current[mid], "last_offered": offer}
             offer += 1

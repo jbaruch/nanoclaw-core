@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.190 — 2026-12-16
+
+- chore(git): ignore the node_modules symlink in worktrees (#169)
+
 ## 0.1.189 — 2026-12-15
 
 - chore(deps): update non-major dependencies (#166)

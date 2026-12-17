@@ -49,23 +49,35 @@ The existing runtime owns and initializes `messages` inline in
 by `addColumnIfMissing`, and the `telegram_message_id` inline upgrade backfills
 inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `sender`, `sender_name`, `content`, `timestamp`, `is_from_me`, `is_bot_message`, `thread_id`,
-`reply_to_message_id`, and `telegram_message_id`.
+`reply_to_message_id`, `reply_to_message_content`, and `telegram_message_id`.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
 For overdue inputs from the host-identified Main owner, the script bypasses Jev
-and old seen results. A linked bot reply excludes the input. Each sweep lists
-the oldest inputs that fit within the script-owned bounds (`owner_notice` and
-`MAX_OWNER_FLAGS`), with a count of any additional inputs.
-Each entry contains only its exact receipt header with the stored input ID and
-the stored timestamp.
+and old seen results. A later bot reply to the input excludes it. For
+`owner-answer:*` card taps, a later bot reply to the parent card or a later bot
+message in the same chat and topic within the grace window also counts as an
+answer. For the grace-window rule, messages without a topic match each other,
+and owner notices recognized by the receipt matcher do not count as answers.
+Each sweep uses the `⏳` header and lists the oldest inputs that fit within
+the script-owned bounds, with `+N` for any additional inputs. It uses the
+operator's current zone from the `current-tz` helper, falling back to UTC
+with a ` UTC` suffix when the helper has no usable zone. Typed inputs appear as
+`• DD.MM HH:MM · «<excerpt>»` and taps as
+`• DD.MM HH:MM · 👆 «<button>» → «<card excerpt>»`. The quoted message or card
+excerpt links to the original when query-history resolves a link. Otherwise
+the excerpt appears as plain text.
+
+Each entry ends with an invisible fingerprint of the chat and stored input ID.
 A delivered receipt is a bot message in the same chat with a Telegram message
-ID and an exact `flag_header` line under `Unresolved owner inputs`, optionally
-prefixed with `[M] ` on the batch title. This covers standalone cadence notices
-and notices threaded to explicit check requests. The receipt itself records
-which inputs were flagged. No flag state is written on selection. The seen file
-retains the version 2 shape from main. Rewriting
-the file drops any obsolete `offered` field from earlier PR builds.
+ID and that fingerprint at the end of a line under `⏳`, `Без ответа:`, or
+`No reply:`. The host stores the submitted text, including the fingerprint,
+and may prefix the header with `[M] `. The matcher also accepts the previous
+`Unresolved owner inputs` header and its legacy per-input receipt line. This covers
+standalone cadence notices and notices threaded to explicit check requests.
+No flag state is written on selection.
+The seen file retains the version 2 shape from main. Rewriting the file drops
+any obsolete `offered` field from earlier PR builds.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.
 Untrusted groups receive the host's current-chat filtered snapshot from

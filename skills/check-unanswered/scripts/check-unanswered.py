@@ -12,15 +12,20 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cache
+from html import escape, unescape
 from itertools import chain, groupby, islice
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+SKILLS_ROOT = Path(__file__).resolve().parents[2]
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
 MODEL = "jev-1.14.0"
 # Owner approval for question v4 and the pinned model:
@@ -93,6 +98,11 @@ CLASSIFY_BUDGET_SECONDS = 120
 # minutes. Leave its turn alone; a real drop is eligible within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
 ANSWER_GRACE = timedelta(minutes=20)
+OWNER_NOTICE_HEADER = "⏳"
+RECEIPT_HEADINGS = tuple(
+    header + "\n"
+    for header in (OWNER_NOTICE_HEADER, "Без ответа:", "No reply:", "Unresolved owner inputs")
+)
 
 
 def encoded(value):
@@ -105,40 +115,65 @@ def main_owner():
     return None
 
 
+def receipt_marker(chat, message_id):
+    # Variation selectors are invisible here and survive the host's removal
+    # of Unicode format controls. The receipt stores the submitted text.
+    digest = hashlib.sha256(encoded([chat, message_id])).hexdigest()[:24]
+    return "".join(chr(0xFE00 + int(digit, 16)) for digit in digest)
+
+
+def is_owner_notice(content):
+    return isinstance(content, str) and content.removeprefix("[M] ").startswith(
+        RECEIPT_HEADINGS
+    )
+
+
 def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
+    conn.create_function("owner_receipt_marker", 2, receipt_marker, deterministic=True)
+    conn.create_function("is_owner_notice", 1, is_owner_notice, deterministic=True)
     offset = 0
     while True:
         rows = conn.execute(
             """
             WITH inbound AS (
-              SELECT *, CASE WHEN sender = ? THEN
-                'Unresolved owner message (' || id || ')'
-                END AS flag_header
+              SELECT *, COALESCE(sender = ?, 0) AS is_owner
               FROM messages
               WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
                 AND julianday(timestamp) > julianday(?)
                 AND julianday(timestamp) < julianday(?)
             )
-            SELECT m.id, m.sender_name, m.content, m.timestamp, m.flag_header
+            SELECT m.id, m.sender_name, m.content, m.timestamp, m.is_owner,
+                   m.reply_to_message_id, m.reply_to_message_content
             FROM inbound m
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
                   AND (r.is_from_me = 1 OR r.is_bot_message = 1)
-                  AND (r.reply_to_message_id = m.id
-                       OR r.reply_to_message_id = m.telegram_message_id)
+                  AND (NOT m.is_owner OR julianday(r.timestamp) > julianday(m.timestamp))
+                  AND (
+                    r.reply_to_message_id = m.id
+                    OR r.reply_to_message_id = m.telegram_message_id
+                    OR (m.is_owner AND m.id GLOB 'owner-answer:*' AND (
+                      r.reply_to_message_id = m.reply_to_message_id
+                      OR (r.thread_id IS m.thread_id
+                          AND julianday(r.timestamp) <= julianday(m.timestamp, ?)
+                          AND NOT is_owner_notice(r.content))
+                    ))
+                  )
               )
-              AND CASE WHEN m.flag_header IS NOT NULL THEN NOT EXISTS (
+              AND CASE WHEN m.is_owner THEN NOT EXISTS (
                 SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
                   AND f.is_from_me = 1 AND f.is_bot_message = 1
                   AND f.telegram_message_id IS NOT NULL
                   AND julianday(f.timestamp) >= julianday(m.timestamp)
+                  AND is_owner_notice(f.content)
                   AND (
-                    instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
-                    OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
+                    instr(f.content || char(10),
+                          owner_receipt_marker(m.chat_jid, m.id) || char(10)) > 0
+                    OR instr(f.content || char(10),
+                             char(10) || 'Unresolved owner message (' || m.id || ')' ||
+                             char(10)) > 0
                   )
-                  AND instr(f.content || char(10),
-                            char(10) || m.flag_header || char(10)) > 0
               )
               ELSE NOT EXISTS (
                 SELECT 1 FROM reactions r WHERE r.message_chat_jid = m.chat_jid
@@ -165,13 +200,14 @@ def candidates(conn, chat, now):
                     )
                   )
               ) END
-            ORDER BY (m.flag_header IS NULL), julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
+            ORDER BY m.is_owner DESC, julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
                 main_owner(),
                 chat,
                 (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
+                f"+{ANSWER_GRACE.total_seconds():g} seconds",
                 offset,
             ),
         ).fetchall()
@@ -394,20 +430,119 @@ def classify(state):
     return answer["choice"], answer["confidence"]
 
 
+def helper_result(script, *args, chat, failure_hint=None):
+    try:
+        result = subprocess.run(
+            [sys.executable, str(SKILLS_ROOT / script), *args],
+            env={**os.environ, "NANOCLAW_CHAT_JID": chat},
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=5,
+        )
+        payload = json.loads(result.stdout)
+    except subprocess.CalledProcessError as exc:
+        reason = f"exit status {exc.returncode}"
+    except subprocess.TimeoutExpired as exc:
+        reason = f"timed out after {exc.timeout:g} seconds"
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        reason = "invalid JSON output"
+    except OSError as exc:
+        reason = f"could not launch helper (errno {exc.errno})"
+    else:
+        if isinstance(payload, dict):
+            return payload
+        reason = "expected a JSON object"
+    if failure_hint is not None:
+        print(f"{script} failed ({reason}). {failure_hint}", file=sys.stderr)
+    return {}
+
+
+def owner_timezone(chat):
+    result = helper_result(
+        "current-tz/scripts/read-current-tz.py",
+        chat=chat,
+        failure_hint=(
+            "Using UTC for owner notices. Verify the installed current-tz helper and "
+            "check that /workspace/store/messages.db is readable and contains tz_state."
+        ),
+    )
+    if result.get("available") is True:
+        try:
+            return ZoneInfo(result["tz"])
+        except (KeyError, ValueError, ZoneInfoNotFoundError):
+            pass
+    return None
+
+
+def snippet(text, limit):
+    text = " ".join((text or "").split())
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "…"
+    return escape(text, quote=False)
+
+
+def card_text(conn, chat, candidate):
+    parent = candidate["reply_to_message_id"]
+    rows = conn.execute(
+        """SELECT content FROM messages
+           WHERE chat_jid = ? AND (id = ? OR telegram_message_id = ?)
+             AND (is_from_me = 1 OR is_bot_message = 1)
+           LIMIT 2""",
+        (chat, parent, parent),
+    ).fetchall()
+    text = rows[0]["content"] if len(rows) == 1 else candidate["reply_to_message_content"]
+    # Card rows contain the bot's Telegram HTML. Strip formatting before clipping.
+    return unescape(re.sub(
+        r"</?(?:b|i|u|s|a|pre|code|blockquote|tg-spoiler)(?:\s[^>]*)?>",
+        "",
+        text or "",
+        flags=re.IGNORECASE,
+    ))
+
+
+def owner_entry(conn, chat, candidate, zone):
+    message_id = candidate["id"]
+    is_tap = message_id.startswith("owner-answer:")
+    instant = datetime.fromisoformat(candidate["timestamp"])
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=timezone.utc)
+    local = instant.astimezone(zone or timezone.utc)
+    preview = snippet(candidate["content"], 80)
+    card = snippet(card_text(conn, chat, candidate), 60) if is_tap else ""
+
+    resolved = helper_result(
+        "query-history/scripts/resolve-telegram-link.py",
+        "--",
+        message_id,
+        chat=chat,
+        failure_hint=(
+            f"Omitted the link for message {message_id!r} in chat {chat!r}. "
+            "Check that NANOCLAW_DB points to a readable message store and rerun "
+            "the installed query-history helper for this message in this chat."
+        ),
+    )
+    url = resolved.get("url")
+    if resolved.get("chat_jid") != chat or resolved.get("linked_button_card") != is_tap:
+        url = None
+    excerpt = f"«{card if is_tap else preview}»"
+    if url:
+        excerpt = f'<a href="{url}">{excerpt}</a>'
+    if is_tap:
+        excerpt = f"👆 «{preview}» → {excerpt}"
+    when = f"{local:%d.%m %H:%M}" + ("" if zone is not None else " UTC")
+    return f"• {when} · {excerpt}{receipt_marker(chat, message_id)}"
+
+
 def owner_notice(flags, total):
-    notice = "Unresolved owner inputs"
-    remaining = total
-    for flag in flags:
-        proposed = f"{notice}\n{flag}"
-        footer = f"\nand {remaining - 1} more" if remaining > 1 else ""
+    for count in range(len(flags), -1, -1):
+        lines = [OWNER_NOTICE_HEADER, *flags[:count]]
+        if remaining := total - count:
+            lines.append(f"+{remaining}")
+        notice = "\n".join(lines)
         # The host measures the notice in UTF-16 code units before sending.
-        if len((proposed + footer).encode("utf-16-le")) // 2 > MAX_OWNER_NOTICE_LENGTH:
-            break
-        notice = proposed
-        remaining -= 1
-    if remaining:
-        notice += f"\nand {remaining} more"
-    return notice
+        if len(("[M] " + notice).encode("utf-16-le")) // 2 <= MAX_OWNER_NOTICE_LENGTH:
+            return notice
 
 
 def check(conn, chat, now, seen):
@@ -419,12 +554,15 @@ def check(conn, chat, now, seen):
     is_main = {"1": True, "0": False}.get(main_flag or "")
     flags = []
     owner_count = 0
+    zone = None
     data = {}
     for candidate in candidates(conn, chat, now):
-        if candidate["flag_header"]:
+        if candidate["is_owner"]:
             owner_count += 1
+            if owner_count == 1:
+                zone = owner_timezone(chat)
             if owner_count <= MAX_OWNER_FLAGS:
-                flags.append(f"{candidate['flag_header']}\n• {candidate['timestamp']}")
+                flags.append(owner_entry(conn, chat, candidate, zone))
             continue
         if flags and not data:
             data["owner_notice"] = owner_notice(flags, owner_count)
@@ -484,10 +622,10 @@ def check(conn, chat, now, seen):
                 continue
             drops.append(message)
         current[candidate["id"]] = choice
+    if flags and not data:
+        data["owner_notice"] = owner_notice(flags, owner_count)
     if drops or flags:
         data.update(chat_jid=chat, messages=drops)
-    if flags:
-        data["owner_notice"] = owner_notice(flags, owner_count)
     if truncated:
         data["truncated"] = True
     return {"wake_agent": bool(drops or flags), "data": data}, current

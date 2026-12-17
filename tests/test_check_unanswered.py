@@ -4,9 +4,11 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -26,7 +28,7 @@ def checker(tmp_path, monkeypatch):
         CREATE TABLE messages (
             id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
             is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0, thread_id TEXT,
-            reply_to_message_id TEXT, telegram_message_id TEXT,
+            reply_to_message_id TEXT, reply_to_message_content TEXT, telegram_message_id TEXT,
             PRIMARY KEY(id, chat_jid)
         );
         CREATE TABLE reactions (
@@ -37,7 +39,12 @@ def checker(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCLAW_CHAT_JID", CHAT)
     monkeypatch.setenv("ASSISTANT_NAME", "AyeAye")
     monkeypatch.setattr(module, "STATE_PATH", tmp_path / "state" / "seen.json")
-    monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda tz: NOW))
+    monkeypatch.setattr(
+        module,
+        "datetime",
+        SimpleNamespace(now=lambda tz: NOW, fromisoformat=datetime.fromisoformat),
+    )
+    monkeypatch.setattr(module, "owner_timezone", lambda chat: ZoneInfo("America/Chicago"))
     yield module, conn
     conn.close()
 
@@ -152,7 +159,9 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     add_message("125", sender="owner-id")
     ids = ["125", *taps, "typed"]
     add_message("resolved", sender="owner-id", telegram_message_id="123")
-    add_message("answer", is_bot_message=1, reply_to_message_id="123")
+    add_message(
+        "answer", is_bot_message=1, reply_to_message_id="123", timestamp="2025-01-02T11:55:00Z"
+    )
     add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
 
     def sweep():
@@ -164,17 +173,22 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     assert sweep() == first
     for offset in range(0, len(ids), 10):
         notice = sweep()["data"]["owner_notice"]
-        expected = ["Unresolved owner inputs"]
+        expected = ["⏳"]
         for mid in ids[offset : offset + 10]:
-            expected.extend(
-                [
-                    f"Unresolved owner message ({mid})",
-                    "• 2025-01-02T11:30:00.000Z",
-                ]
-            )
+            marker = module.receipt_marker(chat, mid)
+            if mid in taps:
+                line = "• 02.01 05:30 · 👆 «AyeAye, what is 2 + 2?» → «»"
+            elif mid == "typed":
+                line = (
+                    '• 02.01 05:30 · <a href="https://t.me/c/1234567890/124">'
+                    "«AyeAye, what is 2 + 2?»</a>"
+                )
+            else:
+                line = "• 02.01 05:30 · «AyeAye, what is 2 + 2?»"
+            expected.append(line + marker)
         remaining = len(ids) - offset - 10
         if remaining > 0:
-            expected.append(f"and {remaining} more")
+            expected.append(f"+{remaining}")
         assert notice.splitlines() == expected
         add_message(
             f"flag-{offset}",
@@ -187,12 +201,383 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     ask.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "reply_to", ["owner-answer:26299", "26299", None], ids=["tap", "card", "unlinked"]
+)
+def test_main_tap_batch_is_handled_by_bot_result(checker, monkeypatch, reply_to):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    for card_id, second in enumerate((3, 10, 18, 24, 31, 40, 48), start=26299):
+        message(
+            conn,
+            f"owner-answer:{card_id}",
+            sender="owner-id",
+            reply_to_message_id=str(card_id),
+            timestamp=f"2025-01-02T11:06:{second:02}Z",
+        )
+    message(
+        conn,
+        "result",
+        is_bot_message=1,
+        reply_to_message_id=reply_to,
+        timestamp="2025-01-02T11:06:53Z",
+    )
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize("reply_to", ["owner-answer:26299", "26299"])
+def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(conn, "owner-answer:26299", sender="owner-id", reply_to_message_id="26299")
+    message(
+        conn,
+        "late-result",
+        is_from_me=1,
+        reply_to_message_id=reply_to,
+        timestamp="2025-01-02T11:55:00Z",
+    )
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+def test_unthreaded_bot_post_within_grace_leaves_typed_owner_request_flagged(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "typed", sender="owner-id", content="Send the updated budget")
+    message(
+        conn,
+        "unrelated",
+        is_bot_message=1,
+        content="Scheduled status update",
+        timestamp="2025-01-02T11:35:00Z",
+    )
+
+    payload, _ = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"] is True
+    assert "Send the updated budget" in payload["data"]["owner_notice"]
+
+
+def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(checker, monkeypatch):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(
+        conn,
+        "841",
+        chat_jid=chat,
+        sender="owner-id",
+        telegram_message_id="841",
+        content="Смета на ремонт",
+        timestamp="2025-01-02T11:00:00Z",
+    )
+    message(
+        conn,
+        "842",
+        chat_jid=chat,
+        sender="owner-id",
+        telegram_message_id="842",
+        reply_to_message_id="841",
+        content="Добавь доставку в смету",
+    )
+    message(
+        conn,
+        "843",
+        chat_jid=chat,
+        is_bot_message=1,
+        reply_to_message_id="841",
+        timestamp="2025-01-02T11:55:00Z",
+    )
+
+    payload, _ = module.check(conn, chat, NOW, {})
+    assert payload["wake_agent"] is True
+    assert payload["data"]["owner_notice"].startswith("⏳\n")
+    assert "Добавь доставку в смету" in payload["data"]["owner_notice"]
+    assert "Смета на ремонт" not in payload["data"]["owner_notice"]
+    ask.assert_not_called()
+
+
+def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    mid = "owner-answer:26299"
+    message(conn, mid, sender="owner-id", reply_to_message_id="26299", thread_id="topic")
+    message(
+        conn,
+        "old-card-reply",
+        is_bot_message=1,
+        reply_to_message_id="26299",
+        thread_id="topic",
+        timestamp="2025-01-02T11:29:59Z",
+    )
+    message(
+        conn,
+        "old-tap-reply",
+        is_bot_message=1,
+        reply_to_message_id=mid,
+        thread_id="topic",
+        timestamp="2025-01-02T11:29:59Z",
+    )
+    message(conn, "other-topic", is_bot_message=1, timestamp="2025-01-02T11:31:00Z")
+    message(
+        conn,
+        "other-chat",
+        chat_jid="tg:-200",
+        is_bot_message=1,
+        thread_id="topic",
+        timestamp="2025-01-02T11:31:00Z",
+    )
+    message(
+        conn,
+        "late-unlinked",
+        is_bot_message=1,
+        thread_id="topic",
+        timestamp="2025-01-02T11:50:01Z",
+    )
+    payload, _ = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"] is True
+    notice = payload["data"]["owner_notice"]
+    assert notice == (
+        "⏳\n• 02.01 05:30 · 👆 «AyeAye, what is 2 + 2?» → «»" + module.receipt_marker(CHAT, mid)
+    )
+    message(
+        conn,
+        "notice",
+        content=notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="26307",
+        timestamp=NOW.isoformat(),
+    )
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize("prefix", ["", "[M] "], ids=["bare", "host-prefixed"])
+@pytest.mark.parametrize(
+    "header",
+    ["⏳", "Unresolved owner inputs", "Без ответа:", "No reply:"],
+    ids=["current", "legacy", "russian", "english"],
+)
+def test_owner_notice_does_not_handle_newer_input(checker, monkeypatch, prefix, header):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "a", sender="owner-id", content="First request", timestamp="2025-01-02T11:00:00Z")
+    message(
+        conn,
+        "owner-answer:b",
+        sender="owner-id",
+        reply_to_message_id="500",
+        content="Second request",
+        timestamp="2025-01-02T11:10:00Z",
+    )
+
+    first_sweep = NOW.replace(hour=11, minute=21)
+    payload, seen = module.check(conn, CHAT, first_sweep, {})
+    notice = payload["data"]["owner_notice"]
+    assert "First request" in notice
+    assert "Second request" not in notice
+    if header == "Unresolved owner inputs":
+        notice = header + "\nUnresolved owner message (a)\n• First request"
+    else:
+        notice = header + "\n" + notice.split("\n", 1)[1]
+    message(
+        conn,
+        "notice",
+        content=prefix + notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="501",
+        timestamp=first_sweep.isoformat(),
+    )
+
+    payload, _ = module.check(conn, CHAT, first_sweep.replace(minute=31), seen)
+    assert payload["wake_agent"] is True
+    assert "Second request" in payload["data"]["owner_notice"]
+    assert "First request" not in payload["data"]["owner_notice"]
+
+
+def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(
+        conn,
+        "typed",
+        chat_jid=chat,
+        sender="owner-id",
+        telegram_message_id="842",
+        thread_id="17",
+        content='Please send the "R&D" budget for items < $500?',
+    )
+    message(
+        conn,
+        "card",
+        chat_jid=chat,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="841",
+        thread_id="17",
+        timestamp="2025-01-02T11:25:00Z",
+        content="<b>Продление</b> for the workshop &amp; studio insurance.",
+    )
+    message(
+        conn,
+        "owner-answer:tap",
+        chat_jid=chat,
+        sender="owner-id",
+        reply_to_message_id="841",
+        thread_id="17",
+        timestamp="2025-01-02T11:33:00Z",
+        content="Нагадайте завтра",
+    )
+    notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
+    expected = [
+        "⏳",
+        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/17/842">'
+        '«Please send the "R&amp;D" budget for items &lt; $500?»</a>',
+        "• 02.01 05:33 · 👆 «Нагадайте завтра» → "
+        '<a href="https://t.me/c/1234567890/17/841">'
+        "«Продление for the workshop &amp; studio insurance.»</a>",
+    ]
+    expected[1] += module.receipt_marker(chat, "typed")
+    expected[2] += module.receipt_marker(chat, "owner-answer:tap")
+    assert notice.splitlines() == expected
+    message(
+        conn,
+        "notice",
+        chat_jid=chat,
+        content="[M] " + notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="843",
+        timestamp=NOW.isoformat(),
+    )
+    assert module.check(conn, chat, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+def test_failed_link_keeps_clipped_and_escaped_previews(checker, monkeypatch):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    monkeypatch.setattr(module, "owner_timezone", lambda chat: None)
+    stub(monkeypatch, module, [])
+    message(
+        conn,
+        "unlinked",
+        chat_jid=chat,
+        sender="owner-id",
+        content="It's <review> & " + "x" * 100,
+    )
+    message(
+        conn,
+        "owner-answer:missing",
+        chat_jid=chat,
+        sender="owner-id",
+        content='"Yes" & go > back',
+        reply_to_message_id="missing",
+        reply_to_message_content="<b>Card</b> " + "y" * 100,
+    )
+    notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        '• 02.01 11:30 UTC · 👆 «"Yes" &amp; go &gt; back» → «Card '
+        + "y" * 55
+        + "…»"
+        + module.receipt_marker(chat, "owner-answer:missing"),
+        "• 02.01 11:30 UTC · «It's &lt;review&gt; &amp; "
+        + "x" * 64
+        + "…»"
+        + module.receipt_marker(chat, "unlinked"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("helper_outcome", "reason"),
+    [
+        (subprocess.CalledProcessError(1, "helper", stderr="raw helper stderr"), "exit status 1"),
+        (subprocess.TimeoutExpired("helper", 5), "timed out after 5 seconds"),
+        (subprocess.CompletedProcess("helper", 0, stdout="invalid"), "invalid JSON"),
+        (subprocess.CompletedProcess("helper", 0, stdout="[]"), "expected a JSON object"),
+    ],
+    ids=["nonzero", "timeout", "invalid-json", "wrong-json-type"],
+)
+def test_link_helper_failure_reports_one_diagnostic(
+    checker, monkeypatch, capsys, helper_outcome, reason
+):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    monkeypatch.setattr(module.subprocess, "run", Mock(side_effect=[helper_outcome]))
+    message(conn, "842", chat_jid=chat, sender="owner-id", telegram_message_id="842")
+
+    payload, _ = module.check(conn, chat, NOW, {})
+    assert payload["wake_agent"] is True
+    assert "AyeAye, what is 2 + 2?" in payload["data"]["owner_notice"]
+    assert "<a " not in payload["data"]["owner_notice"]
+    [diagnostic] = capsys.readouterr().err.splitlines()
+    assert "resolve-telegram-link.py" in diagnostic
+    assert "842" in diagnostic and chat in diagnostic
+    assert reason in diagnostic
+    assert "NANOCLAW_DB" in diagnostic
+
+
+def test_timezone_helper_failure_reports_one_diagnostic(monkeypatch, capsys):
+    module = _load("check_unanswered", "skills/check-unanswered/scripts/check-unanswered.py")
+    failure = subprocess.CalledProcessError(1, "helper", stderr="raw helper stderr")
+    monkeypatch.setattr(module.subprocess, "run", Mock(side_effect=failure))
+
+    assert module.owner_timezone(CHAT) is None
+    [diagnostic] = capsys.readouterr().err.splitlines()
+    assert "read-current-tz.py" in diagnostic
+    assert "exit status 1" in diagnostic
+    assert "UTC" in diagnostic
+    assert "/workspace/store/messages.db" in diagnostic
+
+
+def test_legacy_delivered_notice_still_counts_as_receipt(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(conn, "old-input", sender="owner-id")
+    message(
+        conn,
+        "legacy-notice",
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="501",
+        timestamp=NOW.isoformat(),
+        content="Unresolved owner inputs\nUnresolved owner message (old-input)\n• older time",
+    )
+    assert module.check(conn, CHAT, NOW, {}) == ({"wake_agent": False, "data": {}}, {})
+    ask.assert_not_called()
+
+
 def test_owner_notice_reserves_room_for_the_remaining_count(checker):
     module, _ = checker
-    entry = "Unresolved owner message (" + "1" * 1103 + ")\n• 2025-01-02T11:30:00.000Z"
+    entry = "• 02.01 05:30 · «" + "📦" * 573 + "»"
     notice = module.owner_notice([entry] * 3, 4)
-    assert len(notice.encode("utf-16-le")) // 2 <= 3500
-    assert notice == f"Unresolved owner inputs\n{entry}\n{entry}\nand 2 more"
+    assert len(("[M] " + notice).encode("utf-16-le")) // 2 <= 3500
+    assert notice == f"⏳\n{entry}\n{entry}\n+2"
 
 
 @pytest.mark.parametrize("mid", ["owner-answer:a", "10"])
@@ -207,7 +592,7 @@ def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, mai
     assert payload["wake_agent"] is True
     [candidate] = payload["data"]["messages"]
     assert candidate["id"] == mid
-    assert "flag_header" not in candidate
+    assert "is_owner" not in candidate
     assert seen == {mid: "unanswered"}
     ask.assert_called_once()
 

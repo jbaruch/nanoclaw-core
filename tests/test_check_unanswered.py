@@ -134,6 +134,72 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
     ask.assert_not_called()
 
 
+def test_overdue_owner_taps_retry_until_same_chat_delivery(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    first, second = "owner-answer:a", "owner-answer:ab"
+    for tap in (first, second):
+        message(conn, tap, sender="owner-id", reply_to_message_id="card")
+    message(conn, "owner-answer:fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
+    conn.execute("INSERT INTO reactions VALUES (?, ?, ?)", (first, CHAT, "bot@telegram"))
+    message(conn, "promise", is_from_me=1, reply_to_message_id=first, content="I'll handle it.")
+
+    def review(seen):
+        payload, current = module.check(conn, CHAT, NOW, seen)
+        assert current == {}
+        return payload["data"]["messages"]
+
+    initial = review({first: "no_request", second: "unanswered"})
+    assert [row["id"] for row in initial] == [first, second]
+    assert initial[0]["flag_header"] == f"Unresolved owner tap ({first})"
+    flag = {
+        "is_from_me": 1,
+        "is_bot_message": 1,
+        "timestamp": "2025-01-02T11:50:00Z",
+        "content": initial[0]["flag_header"] + "\nThis selection may have been missed.",
+    }
+    message(conn, "other-chat-flag", chat_jid="tg:-200", telegram_message_id="10", **flag)
+    message(conn, "unconfirmed-flag", **flag)
+    message(conn, "linked-reply", telegram_message_id="11", reply_to_message_id=first, **flag)
+    assert review({}) == initial
+
+    message(conn, "delivered-flag", telegram_message_id="12", **flag)
+    assert review({}) == initial[1:]
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize(("main", "sender"), [("0", "owner-id"), ("1", "someone-else")])
+def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, main, sender):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", main)
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    tap = "owner-answer:a"
+    message(conn, tap, sender=sender)
+    ask = stub(monkeypatch, module, ["no_request"])
+    assert module.check(conn, CHAT, NOW, {}) == (
+        {"wake_agent": False, "data": {}},
+        {tap: "no_request"},
+    )
+    ask.assert_called_once()
+
+
+def test_oversized_owner_tap_keeps_flag_route(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    tap = "owner-answer:a"
+    message(conn, tap, sender="owner-id", content="x" * module.MAX_OUTPUT_BYTES)
+    ask = stub(monkeypatch, module, [])
+    payload, seen = module.check(conn, CHAT, NOW, {})
+    assert payload["data"]["messages"] == [
+        {"id": tap, "flag_header": f"Unresolved owner tap ({tap})"}
+    ]
+    assert seen == {}
+    ask.assert_not_called()
+
+
 @pytest.mark.parametrize("choice", ["addressed_inline", "no_request"])
 def test_no_drops_stays_silent_and_uses_seen_state(checker, monkeypatch, choice):
     module, conn = checker

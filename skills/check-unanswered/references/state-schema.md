@@ -19,7 +19,7 @@ under version 1, alongside the three choices used before v4.
 
 On a successful run the owning script restamps version 1 as version 2,
 retaining the values of candidates still in the live query. Eligible
-recorded candidates are neither classified nor offered again. v4 is the
+recorded ordinary candidates are neither classified nor offered again. v4 is the
 only live question. A revert PR that restores the previous question must
 retain the version-aware reader and these deduplication values so deployed
 state remains readable. The approved v4 routes are documented next to
@@ -52,7 +52,12 @@ inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `reply_to_message_id`, and `telegram_message_id`.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
-`bot@telegram` reaction excludes a candidate, as does a threaded bot reply.
+`bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
+For overdue `owner-answer:*` inputs from the host-identified main-chat owner,
+the script bypasses Jev and old seen results. It offers each tap for fresh
+review until the host stores a standalone bot message delivered in the same
+chat with the tap's exact `flag_header` as its first line. The flag has no reply
+link and records delivery of a notice only. Tap reviews do not write seen entries.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.
 Untrusted groups receive the host's current-chat filtered snapshot from

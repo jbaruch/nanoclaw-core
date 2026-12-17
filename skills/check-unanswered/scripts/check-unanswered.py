@@ -87,7 +87,7 @@ MAX_OUTPUT_BYTES = 25_000
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
 # The default session answers without a progress reaction, often over several
-# minutes. Leave its turn alone; a real drop is still recovered within ~25 min
+# minutes. Leave its turn alone; a real drop is eligible within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
 ANSWER_GRACE = timedelta(minutes=20)
 
@@ -98,16 +98,34 @@ def encoded(value):
 
 def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
+    owner = (
+        os.environ.get("NANOCLAW_OWNER_SENDER_ID")
+        if os.environ.get("NANOCLAW_IS_MAIN") == "1"
+        else None
+    )
     offset = 0
     while True:
         rows = conn.execute(
             """
-            SELECT m.id, m.sender_name, m.content, m.timestamp
-            FROM messages m
-            WHERE m.chat_jid = ? AND m.is_from_me = 0 AND m.is_bot_message = 0
-              AND julianday(m.timestamp) > julianday(?)
-              AND julianday(m.timestamp) < julianday(?)
-              AND NOT EXISTS (
+            WITH inbound AS (
+              SELECT *, CASE WHEN sender = ? AND id GLOB 'owner-answer:*'
+                THEN 'Unresolved owner tap (' || id || ')' END AS flag_header
+              FROM messages
+              WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
+                AND julianday(timestamp) > julianday(?)
+                AND julianday(timestamp) < julianday(?)
+            )
+            SELECT m.id, m.sender_name, m.content, m.timestamp, m.flag_header
+            FROM inbound m
+            WHERE CASE WHEN m.flag_header IS NOT NULL THEN NOT EXISTS (
+                SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
+                  AND f.is_from_me = 1 AND f.is_bot_message = 1
+                  AND f.telegram_message_id IS NOT NULL
+                  AND f.reply_to_message_id IS NULL
+                  AND julianday(f.timestamp) >= julianday(m.timestamp)
+                  AND substr(f.content, 1, length(m.flag_header) + 1) = m.flag_header || char(10)
+              )
+              ELSE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
                   AND (r.is_from_me = 1 OR r.is_bot_message = 1)
                   AND (r.reply_to_message_id = m.id
@@ -137,10 +155,11 @@ def candidates(conn, chat, now):
                         AND x.message_id = o.id AND x.reactor_jid = 'bot@telegram'
                     )
                   )
-              )
+              ) END
             ORDER BY julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
+                owner or None,
                 chat,
                 (now - timedelta(hours=24)).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
@@ -374,13 +393,17 @@ def check(conn, chat, now, seen):
     main_flag = os.environ.get("NANOCLAW_IS_MAIN")
     is_main = {"1": True, "0": False}.get(main_flag or "")
     for candidate in candidates(conn, chat, now):
-        # Each candidate is reviewed at most once while it remains eligible.
-        if candidate["id"] in seen:
+        flag_header = candidate["flag_header"]
+        # Tap review is retried until the host stores a delivered flag.
+        # Other candidates are reviewed once while eligible.
+        if not flag_header and candidate["id"] in seen:
             current[candidate["id"]] = seen[candidate["id"]]
             continue
         if truncated:
             continue
-        if time.monotonic() >= deadline:
+        if flag_header:
+            choice, confidence = REVIEW_REQUIRED, 0
+        elif time.monotonic() >= deadline:
             if not budget_reported:
                 print(
                     "check-unanswered: Jev time budget reached; "
@@ -389,31 +412,35 @@ def check(conn, chat, now, seen):
                 )
                 budget_reported = True
             continue
-        try:
-            state = evidence(conn, chat, candidate, is_main=is_main)
-        except ValueError:
-            print(
-                "check-unanswered: v4 evidence unavailable; sending candidate to Claude",
-                file=sys.stderr,
-            )
-            choice, confidence = REVIEW_REQUIRED, 0
         else:
             try:
-                choice, confidence = classify(state)
-            except (OSError, ValueError, ImportError, SyntaxError) as exc:
-                # Neither provider bodies nor exception strings are safe to log.
+                state = evidence(conn, chat, candidate, is_main=is_main)
+            except ValueError:
                 print(
-                    f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
-                    "check the installed Jev client and OneCLI route; sending candidate to Claude",
+                    "check-unanswered: v4 evidence unavailable; sending candidate to Claude",
                     file=sys.stderr,
                 )
                 choice, confidence = REVIEW_REQUIRED, 0
+            else:
+                try:
+                    choice, confidence = classify(state)
+                except (OSError, ValueError, ImportError, SyntaxError) as exc:
+                    # Neither provider bodies nor exception strings are safe to log.
+                    print(
+                        f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
+                        "check the installed Jev client and OneCLI route; sending candidate "
+                        "to Claude",
+                        file=sys.stderr,
+                    )
+                    choice, confidence = REVIEW_REQUIRED, 0
         if (
             confidence < MIN_SILENT_CONFIDENCE
             or ACTIONS.get(choice) == "claude"
             or (choice == "addressed_inline" and sampled(chat, candidate["id"]))
         ):
             message = dict(candidate)
+            if not flag_header:
+                del message["flag_header"]
             # Reserve the truncation marker and stdout newline before adding
             # a message. An individually oversized drop travels by ID so the
             # answering skill can read the original without blocking later drops.
@@ -423,13 +450,16 @@ def check(conn, chat, now, seen):
             }
             if len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
                 message = {"id": candidate["id"]}
+                if flag_header:
+                    message["flag_header"] = flag_header
             proposed["data"]["messages"] = [*drops, message]
             if len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
                 truncated = True
                 # Unrecorded, so the next run classifies and offers it.
                 continue
             drops.append(message)
-        current[candidate["id"]] = choice
+        if not flag_header:
+            current[candidate["id"]] = choice
     data = {"chat_jid": chat, "messages": drops} if drops else {}
     if truncated:
         data["truncated"] = True

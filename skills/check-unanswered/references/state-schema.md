@@ -54,10 +54,16 @@ It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
 For overdue `owner-answer:*` inputs from the host-identified main-chat owner,
-the script bypasses Jev and old seen results. It offers each tap for fresh
-review until the host stores a standalone bot message delivered in the same
-chat with the tap's exact `flag_header` as its first line. The flag has no reply
-link and records delivery of a notice only. Tap reviews do not write seen entries.
+the script bypasses Jev and old seen results. It offers up to three taps per
+sweep, oldest first. A delivered receipt is a standalone bot message in the
+same chat with a Telegram message ID and an exact `flag_header` line under
+`[M] Unresolved owner taps`, or a legacy single-tap flag with that header
+on its first line, optionally after `[M] `. The receipt records delivery
+of a notice only. The reviewer records confirmed resolutions through
+`--resolve-taps`. This writes private marker files keyed by chat and tap in
+`/workspace/state/check-unanswered/resolved-taps`. The precheck skips marked
+taps and discards markers older than the tap lookback. Tap reviews do not
+write seen entries.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.
 Untrusted groups receive the host's current-chat filtered snapshot from

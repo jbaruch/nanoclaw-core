@@ -64,19 +64,26 @@ If `content` is absent:
 
 ### Main-owner taps with a `flag_header`
 
-Read the original card and the latest same-chat evidence for this exact tap
-before sending. Check replies linked to the synthetic tap ID, later unthreaded
-results, and any owner cancellation. A result for a different button tap, a
-reaction, an acknowledgement, or a promise does not resolve this tap. Skip it
-if the work is resolved or a bot flag with this exact first line has already
-been delivered in this chat.
+Review the supplied taps together before answering any ordinary requests. The
+precheck offers at most three taps, oldest first. Read the original card and
+check replies linked to the synthetic tap ID, later unthreaded results, and
+any owner cancellation. A result for a different button tap, a reaction, an
+acknowledgement, or a promise does not resolve this tap. Record confirmed
+resolutions using the loaded skill's script with `--resolve-taps` followed by
+the resolved IDs as separate quoted arguments. Never record a resolution for
+an unreadable, uncertain, or merely flagged tap.
 
-If the tap is still unresolved, send one plain-text message to the current main
-chat through `mcp__nanoclaw__send_message`, without `reply_to`. Use the supplied
-`flag_header` verbatim as the first line. On the next line, tell the owner which
-selection and card appear to have been missed. Do not execute or answer the
-request. The host's stored delivery is the receipt. If delivery fails, leave
-the tap for the next sweep. Continue to the next supplied message.
+Draft a single plain-text message for the unresolved taps. Use
+`Unresolved owner taps` as the first line, then each tap's supplied
+`flag_header` verbatim on its own line, followed by a short single-line
+description of the missed selection and card starting with `- `. Keep the
+supplied order. Immediately before sending, open a fresh read of the same
+chat and check for new results, cancellations, or delivered flags for each
+listed tap. Remove any resolved or already flagged items. If any remain,
+send the message once through `mcp__nanoclaw__send_message` to the current
+main chat without `reply_to`. Record any newly confirmed resolutions after
+the send or skip. Do not execute or answer the taps. The host's stored
+delivery is the receipt. If delivery fails, leave the taps for the next sweep.
 
 ### Other requests
 

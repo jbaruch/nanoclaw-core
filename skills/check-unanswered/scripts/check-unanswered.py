@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from itertools import chain, groupby, islice
@@ -84,6 +85,8 @@ REVIEW_REQUIRED = "review_required"
 STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
+MAX_OWNER_TAPS = 3
+TAP_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
 # The default session answers without a progress reaction, often over several
@@ -94,6 +97,11 @@ ANSWER_GRACE = timedelta(minutes=20)
 
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def resolved_marker(chat, tap_id):
+    key = hashlib.sha256(encoded([chat, tap_id])).hexdigest()
+    return STATE_PATH.parent / "resolved-taps" / key
 
 
 def candidates(conn, chat, now):
@@ -123,7 +131,15 @@ def candidates(conn, chat, now):
                   AND f.telegram_message_id IS NOT NULL
                   AND f.reply_to_message_id IS NULL
                   AND julianday(f.timestamp) >= julianday(m.timestamp)
-                  AND substr(f.content, 1, length(m.flag_header) + 1) = m.flag_header || char(10)
+                  AND (
+                    instr(f.content, '[M] ' || m.flag_header || char(10)) = 1
+                    OR instr(f.content, m.flag_header || char(10)) = 1
+                    OR (
+                      instr(f.content, '[M] Unresolved owner taps' || char(10)) = 1
+                      AND instr(f.content || char(10),
+                                char(10) || m.flag_header || char(10)) > 0
+                    )
+                  )
               )
               ELSE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
@@ -161,7 +177,7 @@ def candidates(conn, chat, now):
             (
                 owner or None,
                 chat,
-                (now - timedelta(hours=24)).isoformat(),
+                (now - TAP_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
                 offset,
             ),
@@ -390,12 +406,17 @@ def check(conn, chat, now, seen):
     budget_reported = False
     drops, current = [], {}
     truncated = False
+    tap_count = 0
     main_flag = os.environ.get("NANOCLAW_IS_MAIN")
     is_main = {"1": True, "0": False}.get(main_flag or "")
     for candidate in candidates(conn, chat, now):
         flag_header = candidate["flag_header"]
-        # Tap review is retried until the host stores a delivered flag.
+        # Retry taps until review confirms resolution or the host stores a flag.
         # Other candidates are reviewed once while eligible.
+        if flag_header and (
+            tap_count >= MAX_OWNER_TAPS or resolved_marker(chat, candidate["id"]).is_file()
+        ):
+            continue
         if not flag_header and candidate["id"] in seen:
             current[candidate["id"]] = seen[candidate["id"]]
             continue
@@ -458,6 +479,7 @@ def check(conn, chat, now, seen):
                 # Unrecorded, so the next run classifies and offers it.
                 continue
             drops.append(message)
+            tap_count += bool(flag_header)
         if not flag_header:
             current[candidate["id"]] = choice
     data = {"chat_jid": chat, "messages": drops} if drops else {}
@@ -466,11 +488,26 @@ def check(conn, chat, now, seen):
     return {"wake_agent": bool(drops), "data": data}, current
 
 
-def main():
+def main(args: Sequence[str] = ()):
     try:
         chat = os.environ.get("NANOCLAW_CHAT_JID")
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
+        if args:
+            tap_ids = args[1:]
+            if (
+                args[0] != "--resolve-taps"
+                or os.environ.get("NANOCLAW_IS_MAIN") != "1"
+                or not os.environ.get("NANOCLAW_OWNER_SENDER_ID")
+                or not 1 <= len(tap_ids) <= MAX_OWNER_TAPS
+                or not all(tap_id.startswith("owner-answer:") for tap_id in tap_ids)
+            ):
+                raise ValueError("Invalid resolved tap disposition")
+            for tap_id in tap_ids:
+                marker = resolved_marker(chat, tap_id)
+                marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                marker.touch(mode=0o600, exist_ok=True)
+            return 0
         seen = {}
         if STATE_PATH.exists():
             saved = json.loads(STATE_PATH.read_text())
@@ -492,10 +529,17 @@ def main():
         db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
         conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
+        now = datetime.now(timezone.utc)
         try:
-            payload, seen = check(conn, chat, datetime.now(timezone.utc), seen)
+            payload, seen = check(conn, chat, now, seen)
         finally:
             conn.close()
+        for marker in (STATE_PATH.parent / "resolved-taps").glob("*"):
+            try:
+                if marker.stat().st_mtime < (now - TAP_LOOKBACK).timestamp():
+                    marker.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass
         STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         STATE_PATH.parent.chmod(0o700)
         with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
@@ -521,4 +565,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

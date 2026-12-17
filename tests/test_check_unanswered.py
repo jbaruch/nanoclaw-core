@@ -158,7 +158,7 @@ def test_overdue_owner_taps_retry_until_same_chat_delivery(checker, monkeypatch)
         "is_from_me": 1,
         "is_bot_message": 1,
         "timestamp": "2025-01-02T11:50:00Z",
-        "content": initial[0]["flag_header"] + "\nThis selection may have been missed.",
+        "content": "[M] " + initial[0]["flag_header"] + "\nThis selection may have been missed.",
     }
     message(conn, "other-chat-flag", chat_jid="tg:-200", telegram_message_id="10", **flag)
     message(conn, "unconfirmed-flag", **flag)
@@ -167,6 +167,42 @@ def test_overdue_owner_taps_retry_until_same_chat_delivery(checker, monkeypatch)
 
     message(conn, "delivered-flag", telegram_message_id="12", **flag)
     assert review({}) == initial[1:]
+    ask.assert_not_called()
+
+
+def test_tap_batch_advances_after_resolution_and_combined_delivery(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    taps = [f"owner-answer:{n}" for n in range(6)]
+    for n, tap in reversed(list(enumerate(taps))):
+        message(conn, tap, sender="owner-id", timestamp=f"2025-01-02T11:{30 + n}:00Z")
+
+    def offered():
+        payload, seen = module.check(conn, CHAT, NOW, {})
+        assert seen == {}
+        return payload["data"]["messages"]
+
+    first_batch = offered()
+    assert [row["id"] for row in first_batch] == taps[:3]
+    assert module.main(("--resolve-taps", taps[0])) == 0
+    assert [row["id"] for row in offered()] == taps[1:4]
+
+    message(
+        conn,
+        "combined-flag",
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="12",
+        timestamp="2025-01-02T11:50:00Z",
+        content=(
+            "[M] Unresolved owner taps\n"
+            f"{first_batch[1]['flag_header']}\n- First missed selection.\n"
+            f"{first_batch[2]['flag_header']}\n- Second missed selection."
+        ),
+    )
+    assert [row["id"] for row in offered()] == taps[3:]
     ask.assert_not_called()
 
 

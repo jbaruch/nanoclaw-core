@@ -16,7 +16,6 @@ import sqlite3
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from itertools import chain, groupby, islice
@@ -85,8 +84,7 @@ REVIEW_REQUIRED = "review_required"
 STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
-MAX_OWNER_FLAGS = 3
-OWNER_OFFER_COOLDOWN = timedelta(hours=1)
+MAX_OWNER_FLAGS = 10
 CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
@@ -98,11 +96,6 @@ ANSWER_GRACE = timedelta(minutes=20)
 
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-def resolved_marker(chat, message_id):
-    key = hashlib.sha256(encoded([chat, message_id])).hexdigest()
-    return STATE_PATH.parent / "resolved-taps" / key
 
 
 def main_owner():
@@ -129,7 +122,13 @@ def candidates(conn, chat, now):
             )
             SELECT m.id, m.sender_name, m.content, m.timestamp, m.flag_header
             FROM inbound m
-            WHERE CASE WHEN m.flag_header IS NOT NULL THEN NOT EXISTS (
+            WHERE NOT EXISTS (
+                SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
+                  AND (r.is_from_me = 1 OR r.is_bot_message = 1)
+                  AND (r.reply_to_message_id = m.id
+                       OR r.reply_to_message_id = m.telegram_message_id)
+              )
+              AND CASE WHEN m.flag_header IS NOT NULL THEN NOT EXISTS (
                 SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
                   AND f.is_from_me = 1 AND f.is_bot_message = 1
                   AND f.telegram_message_id IS NOT NULL
@@ -150,12 +149,6 @@ def candidates(conn, chat, now):
                   )
               )
               ELSE NOT EXISTS (
-                SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
-                  AND (r.is_from_me = 1 OR r.is_bot_message = 1)
-                  AND (r.reply_to_message_id = m.id
-                       OR r.reply_to_message_id = m.telegram_message_id)
-              )
-              AND NOT EXISTS (
                 SELECT 1 FROM reactions r WHERE r.message_chat_jid = m.chat_jid
                   AND r.message_id = m.id AND r.reactor_jid = 'bot@telegram'
               )
@@ -180,7 +173,7 @@ def candidates(conn, chat, now):
                     )
                   )
               ) END
-            ORDER BY julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
+            ORDER BY (m.flag_header IS NULL), julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
                 main_owner(),
@@ -409,34 +402,39 @@ def classify(state):
     return answer["choice"], answer["confidence"]
 
 
-def check(conn, chat, now, seen, recent_offers: dict[str, int] | None = None):
-    if recent_offers is None:
-        recent_offers = {}
+def owner_notice(flags, total):
+    lines = ["Unresolved owner inputs", *flags]
+    if total > len(flags):
+        lines.append(f"and {total - len(flags)} more")
+    return "\n".join(lines)
+
+
+def check(conn, chat, now, seen):
     deadline = time.monotonic() + CLASSIFY_BUDGET_SECONDS
     budget_reported = False
     drops, current = [], {}
     truncated = False
-    owner_flag_count = 0
     main_flag = os.environ.get("NANOCLAW_IS_MAIN")
     is_main = {"1": True, "0": False}.get(main_flag or "")
+    flags = []
+    owner_count = 0
+    data = {}
     for candidate in candidates(conn, chat, now):
-        flag_header = candidate["flag_header"]
-        # Retry owner inputs after the cooldown if still unresolved and unflagged.
-        # Other candidates are reviewed once while eligible.
-        if flag_header and (
-            owner_flag_count >= MAX_OWNER_FLAGS
-            or candidate["id"] in recent_offers
-            or resolved_marker(chat, candidate["id"]).is_file()
-        ):
+        if header := candidate["flag_header"]:
+            owner_count += 1
+            if owner_count <= MAX_OWNER_FLAGS:
+                preview = " ".join((candidate["content"] or "").split())[:100]
+                flags.append(f"{header}\n- {preview}")
             continue
-        if not flag_header and candidate["id"] in seen:
+        if flags and not data:
+            data["owner_notice"] = owner_notice(flags, owner_count)
+        # Each candidate is reviewed at most once while it remains eligible.
+        if candidate["id"] in seen:
             current[candidate["id"]] = seen[candidate["id"]]
             continue
         if truncated:
             continue
-        if flag_header:
-            choice, confidence = REVIEW_REQUIRED, 0
-        elif time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
             if not budget_reported:
                 print(
                     "check-unanswered: Jev time budget reached; "
@@ -445,105 +443,63 @@ def check(conn, chat, now, seen, recent_offers: dict[str, int] | None = None):
                 )
                 budget_reported = True
             continue
+        try:
+            state = evidence(conn, chat, candidate, is_main=is_main)
+        except ValueError:
+            print(
+                "check-unanswered: v4 evidence unavailable; sending candidate to Claude",
+                file=sys.stderr,
+            )
+            choice, confidence = REVIEW_REQUIRED, 0
         else:
             try:
-                state = evidence(conn, chat, candidate, is_main=is_main)
-            except ValueError:
+                choice, confidence = classify(state)
+            except (OSError, ValueError, ImportError, SyntaxError) as exc:
+                # Neither provider bodies nor exception strings are safe to log.
                 print(
-                    "check-unanswered: v4 evidence unavailable; sending candidate to Claude",
+                    f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
+                    "check the installed Jev client and OneCLI route; sending candidate to Claude",
                     file=sys.stderr,
                 )
                 choice, confidence = REVIEW_REQUIRED, 0
-            else:
-                try:
-                    choice, confidence = classify(state)
-                except (OSError, ValueError, ImportError, SyntaxError) as exc:
-                    # Neither provider bodies nor exception strings are safe to log.
-                    print(
-                        f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
-                        "check the installed Jev client and OneCLI route; sending candidate "
-                        "to Claude",
-                        file=sys.stderr,
-                    )
-                    choice, confidence = REVIEW_REQUIRED, 0
         if (
             confidence < MIN_SILENT_CONFIDENCE
             or ACTIONS.get(choice) == "claude"
             or (choice == "addressed_inline" and sampled(chat, candidate["id"]))
         ):
             message = dict(candidate)
-            if not flag_header:
-                del message["flag_header"]
+            del message["flag_header"]
             # Reserve the truncation marker and stdout newline before adding
             # a message. An individually oversized drop travels by ID so the
             # answering skill can read the original without blocking later drops.
             proposed = {
                 "wake_agent": True,
-                "data": {"chat_jid": chat, "messages": [message], "truncated": True},
+                "data": {**data, "chat_jid": chat, "messages": [message], "truncated": True},
             }
             if len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
                 message = {"id": candidate["id"]}
-                if flag_header:
-                    message["flag_header"] = flag_header
             proposed["data"]["messages"] = [*drops, message]
             if len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
                 truncated = True
                 # Unrecorded, so the next run classifies and offers it.
                 continue
             drops.append(message)
-            if flag_header:
-                owner_flag_count += 1
-                recent_offers[candidate["id"]] = int(now.timestamp())
-        if not flag_header:
-            current[candidate["id"]] = choice
-    data = {"chat_jid": chat, "messages": drops} if drops else {}
+        current[candidate["id"]] = choice
+    if drops or flags:
+        data.update(chat_jid=chat, messages=drops)
+    if flags:
+        data["owner_notice"] = owner_notice(flags, owner_count)
     if truncated:
         data["truncated"] = True
-    return {"wake_agent": bool(drops), "data": data}, current
+    return {"wake_agent": bool(drops or flags), "data": data}, current
 
 
-def main(args: Sequence[str] = ()):
+def main():
     try:
         chat = os.environ.get("NANOCLAW_CHAT_JID")
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
-        if args:
-            command, *message_ids = args
-            owner = main_owner()
-            if (
-                command not in ("--resolve-owner-inputs", "--resolve-taps")
-                or not owner
-                or not 1 <= len(message_ids) <= MAX_OWNER_FLAGS
-                or (
-                    command == "--resolve-taps"
-                    and not all(mid.startswith("owner-answer:") for mid in message_ids)
-                )
-            ):
-                raise ValueError("Invalid resolved owner input disposition")
-            if command == "--resolve-owner-inputs":
-                db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
-                conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-                try:
-                    for mid in message_ids:
-                        row = conn.execute(
-                            """
-                            SELECT 1 FROM messages
-                            WHERE chat_jid = ? AND id = ? AND sender = ?
-                              AND is_from_me = 0 AND is_bot_message = 0
-                            """,
-                            (chat, mid, owner),
-                        ).fetchone()
-                        if row is None:
-                            raise ValueError("Resolution requires a Main owner input")
-                finally:
-                    conn.close()
-            for mid in message_ids:
-                marker = resolved_marker(chat, mid)
-                marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                marker.touch(mode=0o600, exist_ok=True)
-            return 0
         seen = {}
-        offered = {}
         if STATE_PATH.exists():
             saved = json.loads(STATE_PATH.read_text())
             if (
@@ -561,36 +517,19 @@ def main(args: Sequence[str] = ()):
                     "Invalid seen-state; inspect /workspace/state/check-unanswered/seen.json"
                 )
             seen = saved["seen"]
-            offered = saved.get("offered", {})
-            if not isinstance(offered, dict) or not all(
-                type(timestamp) is int for timestamp in offered.values()
-            ):
-                raise ValueError("Invalid owner offer timestamps")
         db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
         conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
-        now = datetime.now(timezone.utc)
-        cutoff = int((now - OWNER_OFFER_COOLDOWN).timestamp())
-        recent_offers = {mid: timestamp for mid, timestamp in offered.items() if timestamp > cutoff}
         try:
-            payload, seen = check(conn, chat, now, seen, recent_offers)
+            payload, seen = check(conn, chat, datetime.now(timezone.utc), seen)
         finally:
             conn.close()
-        for marker in (STATE_PATH.parent / "resolved-taps").glob("*"):
-            try:
-                if marker.stat().st_mtime < (now - CANDIDATE_LOOKBACK).timestamp():
-                    marker.unlink(missing_ok=True)
-            except FileNotFoundError:
-                pass
         STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         STATE_PATH.parent.chmod(0o700)
-        saved = {"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}
-        if recent_offers:
-            saved["offered"] = recent_offers
         with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
             temporary = Path(out.name)
             try:
-                out.write(encoded(saved))
+                out.write(encoded({"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}))
                 out.flush()
                 os.fsync(out.fileno())
                 os.replace(temporary, STATE_PATH)
@@ -610,4 +549,4 @@ def main(args: Sequence[str] = ()):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

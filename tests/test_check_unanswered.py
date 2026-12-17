@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import stat
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -134,120 +134,44 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
     ask.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    ("first", "second", "label"),
-    [("owner-answer:a", "owner-answer:ab", "tap"), ("10", "100", "message")],
-)
-def test_overdue_owner_inputs_retry_until_same_chat_delivery(
-    checker, monkeypatch, first, second, label
-):
+def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     ask = stub(monkeypatch, module, [])
-    for mid in (first, second):
-        message(conn, mid, sender="owner-id", reply_to_message_id="card")
-    message(conn, "owner-answer:fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
-    message(conn, "fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
-    conn.execute("INSERT INTO reactions VALUES (?, ?, ?)", (first, CHAT, "bot@telegram"))
-    message(conn, "promise", is_from_me=1, reply_to_message_id=first, content="I'll handle it.")
-
-    def review(seen):
-        payload, current = module.check(conn, CHAT, NOW, seen)
-        assert current == {}
-        return payload["data"]["messages"]
-
-    initial = review({first: "no_request", second: "unanswered"})
-    assert [row["id"] for row in initial] == [first, second]
-    assert initial[0]["flag_header"] == f"Unresolved owner {label} ({first})"
-    flag = {
-        "is_from_me": 1,
-        "is_bot_message": 1,
-        "timestamp": "2025-01-02T11:50:00Z",
-        "content": "[M] " + initial[0]["flag_header"] + "\nThis selection may have been missed.",
-    }
-    message(conn, "other-chat-flag", chat_jid="tg:-200", telegram_message_id="10", **flag)
-    message(conn, "unconfirmed-flag", **flag)
-    message(conn, "linked-reply", telegram_message_id="11", reply_to_message_id=first, **flag)
-    assert review({}) == initial
-
-    message(conn, "delivered-flag", telegram_message_id="12", **flag)
-    assert review({}) == initial[1:]
-    ask.assert_not_called()
-
-
-@pytest.mark.parametrize("mixed", [False, True])
-def test_owner_flag_batch_advances_after_resolution_and_combined_delivery(
-    checker, monkeypatch, mixed
-):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    ask = stub(monkeypatch, module, [])
-    ids = [str(n) if mixed and n % 2 == 0 else f"owner-answer:{n}" for n in range(6)]
-    for n, mid in reversed(list(enumerate(ids))):
-        message(conn, mid, sender="owner-id", timestamp=f"2025-01-02T11:{30 + n}:00Z")
-
-    def offered():
-        payload, seen = module.check(conn, CHAT, NOW, {})
-        assert seen == {}
-        return payload["data"]["messages"]
-
-    first_batch = offered()
-    assert [row["id"] for row in first_batch] == ids[:3]
-    resolve = "--resolve-owner-inputs" if mixed else "--resolve-taps"
-    assert module.main((resolve, ids[0])) == 0
-    assert [row["id"] for row in offered()] == ids[1:4]
-
-    title = "Unresolved owner inputs" if mixed else "Unresolved owner taps"
-    message(
-        conn,
-        "combined-flag",
-        is_from_me=1,
-        is_bot_message=1,
-        telegram_message_id="12",
-        timestamp="2025-01-02T11:50:00Z",
-        content=(
-            f"[M] {title}\n"
-            f"{first_batch[1]['flag_header']}\n- First missed selection.\n"
-            f"{first_batch[2]['flag_header']}\n- Second missed selection."
-        ),
-    )
-    assert [row["id"] for row in offered()] == ids[3:]
-    ask.assert_not_called()
-
-
-def test_uncertain_owner_taps_leave_room_for_the_next_tap(checker, monkeypatch, capsys):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    stub(monkeypatch, module, [])
-    ids = [f"owner-answer:{n}" for n in range(4)]
+    ids = [f"owner-answer:{n:02}" for n in range(40)] + ["typed"]
     for mid in ids:
         message(conn, mid, sender="owner-id", reply_to_message_id="missing-card")
+    message(conn, "resolved", sender="owner-id", telegram_message_id="123")
+    message(conn, "answer", is_bot_message=1, reply_to_message_id="123")
+    message(conn, "fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
 
-    def sweep(now):
-        monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda tz: now))
-        assert module.main() == 0
-        payload = json.loads(capsys.readouterr().out)
-        return [row["id"] for row in payload["data"]["messages"]]
+    def sweep():
+        return module.check(conn, CHAT, NOW, {})[0]
 
-    assert sweep(NOW) == ids[:3]
-    # No resolution or delivery receipt was recorded for the uncertain inputs.
-    assert sweep(NOW + timedelta(minutes=5)) == ids[3:]
-    assert sweep(NOW + timedelta(hours=1)) == ids[:3]
-
-
-def test_owner_resolution_rejects_other_chat_and_sender(checker, monkeypatch):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    message(conn, "owner", sender="owner-id")
-    message(conn, "peer", sender="peer-id")
-    message(conn, "elsewhere", sender="owner-id", chat_jid="tg:-200")
-    for invalid in ("peer", "elsewhere"):
-        assert module.main(("--resolve-owner-inputs", "owner", invalid)) == 1
-        assert not module.resolved_marker(CHAT, "owner").exists()
+    first = sweep()
+    receipt = dict(is_from_me=1, is_bot_message=1, timestamp=NOW.isoformat())
+    message(conn, "pending", content=first["data"]["owner_notice"], **receipt)
+    assert sweep() == first
+    for offset in range(0, len(ids), 10):
+        notice = sweep()["data"]["owner_notice"]
+        expected = ["Unresolved owner inputs"]
+        for mid in ids[offset : offset + 10]:
+            kind = "tap" if mid.startswith("owner-answer:") else "message"
+            expected.extend([f"Unresolved owner {kind} ({mid})", "- AyeAye, what is 2 + 2?"])
+        remaining = len(ids) - offset - 10
+        if remaining > 0:
+            expected.append(f"and {remaining} more")
+        assert notice.splitlines() == expected
+        message(
+            conn,
+            f"flag-{offset}",
+            content="[M] " + notice,
+            telegram_message_id=str(offset + 200),
+            **receipt,
+        )
+    assert sweep() == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
 
 
 @pytest.mark.parametrize("mid", ["owner-answer:a", "10"])
@@ -265,21 +189,6 @@ def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, mai
     assert "flag_header" not in candidate
     assert seen == {mid: "unanswered"}
     ask.assert_called_once()
-
-
-def test_oversized_owner_tap_keeps_flag_route(checker, monkeypatch):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    tap = "owner-answer:a"
-    message(conn, tap, sender="owner-id", content="x" * module.MAX_OUTPUT_BYTES)
-    ask = stub(monkeypatch, module, [])
-    payload, seen = module.check(conn, CHAT, NOW, {})
-    assert payload["data"]["messages"] == [
-        {"id": tap, "flag_header": f"Unresolved owner tap ({tap})"}
-    ]
-    assert seen == {}
-    ask.assert_not_called()
 
 
 @pytest.mark.parametrize("choice", ["addressed_inline", "no_request"])

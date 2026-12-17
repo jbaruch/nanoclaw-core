@@ -5,6 +5,7 @@ import os
 import sqlite3
 import stat
 from datetime import UTC, datetime
+from html import unescape
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -189,6 +190,38 @@ def test_owner_notice_escapes_preview_after_truncating(checker, monkeypatch):
         "Unresolved owner message (owner-input)",
         f"- {prefix}'&lt;&amp;&gt;\"",
     ]
+
+
+def test_owner_notice_previews_remain_plain_text_through_markdown_rewrite(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    content = "`<&>` **<&>** _<&>_ [<&>](https://example.com) &amp;"
+    message(conn, "owner-input", sender="owner-id", content=content)
+
+    payload, _ = module.check(conn, CHAT, NOW, {})
+
+    preview = payload["data"]["owner_notice"].splitlines()[-1]
+    assert all(marker not in preview for marker in "`*_[<>")
+    assert unescape(preview) == f"- {content}"
+
+
+def test_owner_notice_fits_one_message_with_ten_ampersand_previews(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    for index in range(10):
+        message(conn, f"owner-input-{index}", sender="owner-id", content="&" * 100)
+
+    payload, _ = module.check(conn, CHAT, NOW, {})
+
+    notice = payload["data"]["owner_notice"]
+    assert len(notice.encode("utf-16-le")) // 2 <= 3500
+    lines = notice.splitlines()
+    assert lines[0] == "Unresolved owner inputs"
+    assert lines[1:-1:2] == [f"Unresolved owner message (owner-input-{n})" for n in range(6)]
+    assert lines[2:-1:2] == ["- " + "&amp;" * 100] * 6
+    assert lines[-1] == "and 4 more"
 
 
 @pytest.mark.parametrize("mid", ["owner-answer:a", "10"])

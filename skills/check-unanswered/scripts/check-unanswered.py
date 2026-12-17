@@ -86,6 +86,9 @@ STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
 MAX_OWNER_FLAGS = 10
+MAX_OWNER_NOTICE_LENGTH = 3_500
+# Both the send hook and Telegram sanitizer recognize Markdown in outgoing text.
+PREVIEW_MARKDOWN_ENTITIES = str.maketrans({"`": "&#96;", "*": "&#42;", "_": "&#95;", "[": "&#91;"})
 CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
@@ -395,10 +398,19 @@ def classify(state):
 
 
 def owner_notice(flags, total):
-    lines = ["Unresolved owner inputs", *flags]
-    if total > len(flags):
-        lines.append(f"and {total - len(flags)} more")
-    return "\n".join(lines)
+    notice = "Unresolved owner inputs"
+    remaining = total
+    for flag in flags:
+        proposed = f"{notice}\n{flag}"
+        footer = f"\nand {remaining - 1} more" if remaining > 1 else ""
+        # The host measures the escaped text in UTF-16 code units before sending.
+        if len((proposed + footer).encode("utf-16-le")) // 2 > MAX_OWNER_NOTICE_LENGTH:
+            break
+        notice = proposed
+        remaining -= 1
+    if remaining:
+        notice += f"\nand {remaining} more"
+    return notice
 
 
 def check(conn, chat, now, seen):
@@ -416,7 +428,8 @@ def check(conn, chat, now, seen):
             owner_count += 1
             if owner_count <= MAX_OWNER_FLAGS:
                 preview = " ".join((candidate["content"] or "").split())[:100]
-                flags.append(f"{header}\n- {escape(preview, quote=False)}")
+                preview = escape(preview, quote=False).translate(PREVIEW_MARKDOWN_ENTITIES)
+                flags.append(f"{header}\n- {preview}")
             continue
         if flags and not data:
             data["owner_notice"] = owner_notice(flags, owner_count)

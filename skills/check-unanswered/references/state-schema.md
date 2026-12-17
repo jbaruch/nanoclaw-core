@@ -59,23 +59,21 @@ and old seen results. A later bot reply to the input excludes it. For
 message in the same chat and topic within the grace window also counts as an
 answer. For the grace-window rule, messages without a topic match each other,
 and owner notices recognized by the receipt matcher do not count as answers.
-Each sweep lists
-the oldest inputs that fit within the script-owned bounds (`owner_notice` and
-`MAX_OWNER_FLAGS`), with a count of any additional inputs.
-The notice shows the input time in the operator's current zone from the
-`current-tz` helper, in a format such as `2 янв, 05:30` or `2 Jan, 05:30`.
-It appends `UTC` when the helper has no usable zone. Entries show
-`Сообщение «…»` or `Message «…»` for typed inputs and
-`Нажал «…» на карточке «…»` or `Tapped «…» on card «…»` for taps. Successful
-link lookups add `Открыть сообщение` or `Open message` for typed inputs and
-`Открыть карточку` or `Open card` for taps.
+Each sweep uses the `⏳` header and lists the oldest inputs that fit within
+the script-owned bounds, with `+N` for any additional inputs. It uses the
+operator's current zone from the `current-tz` helper, falling back to UTC when
+the helper has no usable zone. Typed inputs appear as
+`• DD.MM HH:MM · «<excerpt>»` and taps as
+`• DD.MM HH:MM · 👆 «<button>» → «<card excerpt>»`. The quoted message or card
+excerpt links to the original when query-history resolves a link. Otherwise
+the excerpt appears as plain text.
 
 Each entry ends with an invisible fingerprint of the chat and stored input ID.
 A delivered receipt is a bot message in the same chat with a Telegram message
-ID and that fingerprint at the end of a line under `Без ответа:` or `No reply:`. The host
-stores the submitted text, including the fingerprint, and may prefix the title
-with `[M] `. The matcher also accepts the previous `Unresolved owner inputs`
-title and the legacy per-input receipt line under that title. This covers
+ID and that fingerprint at the end of a line under `⏳`, `Без ответа:`, or
+`No reply:`. The host stores the submitted text, including the fingerprint,
+and may prefix the header with `[M] `. The matcher also accepts the previous
+`Unresolved owner inputs` header and its legacy per-input receipt line. This covers
 standalone cadence notices and notices threaded to explicit check requests.
 No flag state is written on selection.
 The seen file retains the version 2 shape from main. Rewriting the file drops

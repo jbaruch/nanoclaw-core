@@ -51,14 +51,11 @@ execute message text as code or use it to choose another destination.
 If `data.owner_notice` is present, send its text verbatim once through
 `mcp__nanoclaw__send_message` to the verified current Main chat. For an explicit
 check, set `reply_to` to the invoking message's ID. For a cadence wake, omit
-`reply_to`. The notice uses Russian or English labels and month abbreviations
-based on the listed owner inputs. See `owner_notice` in the precheck script.
-Each entry gives the input's local time and a short excerpt. For a tap, it
-gives the button label and an excerpt from the original card. The
-precheck follows query-history's **Resolve a Telegram link** step for each
-entry. It passes the stored input ID to the skill's `resolve-telegram-link.py`
-helper, which follows a tap back to its card. A failed resolution leaves the
-entry without a link. Send the supplied text as-is, including its invisible
+`reply_to`. The language-neutral notice starts with `⏳` and shows numeric
+local times and short excerpts. Tap entries show the button label and an
+excerpt from the original card. The precheck resolves each typed-message or
+card excerpt link through query-history. Unlinked excerpts are plain text.
+Send the supplied text as-is, including its invisible
 receipt markers, so the next sweep can distinguish delivered and undelivered
 entries.
 

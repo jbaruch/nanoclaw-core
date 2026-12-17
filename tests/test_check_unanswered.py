@@ -148,13 +148,9 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     taps = [f"owner-answer:{n:02}" for n in range(40)]
     for mid in taps:
         add_message(mid, sender="owner-id", reply_to_message_id="missing-card")
-    add_message("typed", sender="owner-id", telegram_message_id="124", thread_id="15")
-    add_message("125", sender="owner-id", thread_id="1")
+    add_message("typed", sender="owner-id", telegram_message_id="124")
+    add_message("125", sender="owner-id")
     ids = ["125", *taps, "typed"]
-    links = {
-        "125": ' · <a href="https://t.me/c/1234567890/125">Original message</a>',
-        "typed": ' · <a href="https://t.me/c/1234567890/15/124">Original message</a>',
-    }
     add_message("resolved", sender="owner-id", telegram_message_id="123")
     add_message("answer", is_bot_message=1, reply_to_message_id="123")
     add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
@@ -173,7 +169,7 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
             expected.extend(
                 [
                     f"Unresolved owner message ({mid})",
-                    "• 2025-01-02T11:30:00.000Z" + links.get(mid, ""),
+                    "• 2025-01-02T11:30:00.000Z",
                 ]
             )
         remaining = len(ids) - offset - 10

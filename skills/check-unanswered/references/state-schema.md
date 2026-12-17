@@ -19,7 +19,7 @@ under version 1, alongside the three choices used before v4.
 
 On a successful run the owning script restamps version 1 as version 2,
 retaining the values of candidates still in the live query. Eligible
-recorded candidates are neither classified nor offered again. v4 is the
+recorded ordinary candidates are neither classified nor offered again. v4 is the
 only live question. A revert PR that restores the previous question must
 retain the version-aware reader and these deduplication values so deployed
 state remains readable. The approved v4 routes are documented next to
@@ -52,7 +52,20 @@ inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `reply_to_message_id`, and `telegram_message_id`.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
-`bot@telegram` reaction excludes a candidate, as does a threaded bot reply.
+`bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
+For overdue inputs from the host-identified Main owner, the script bypasses Jev
+and old seen results. A linked bot reply excludes the input. Each sweep lists
+the oldest inputs that fit within the script-owned bounds (`owner_notice` and
+`MAX_OWNER_FLAGS`), with a count of any additional inputs.
+Each entry contains only its exact receipt header with the stored input ID and
+the stored timestamp.
+A delivered receipt is a bot message in the same chat with a Telegram message
+ID and an exact `flag_header` line under `Unresolved owner inputs`, optionally
+prefixed with `[M] ` on the batch title. This covers standalone cadence notices
+and notices threaded to explicit check requests. The receipt itself records
+which inputs were flagged. No flag state is written on selection. The seen file
+retains the version 2 shape from main. Rewriting
+the file drops any obsolete `offered` field from earlier PR builds.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.
 Untrusted groups receive the host's current-chat filtered snapshot from

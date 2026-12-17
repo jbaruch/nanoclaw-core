@@ -84,10 +84,13 @@ REVIEW_REQUIRED = "review_required"
 STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
+MAX_OWNER_FLAGS = 10
+MAX_OWNER_NOTICE_LENGTH = 3_500
+CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
 # The default session answers without a progress reaction, often over several
-# minutes. Leave its turn alone; a real drop is still recovered within ~25 min
+# minutes. Leave its turn alone; a real drop is eligible within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
 ANSWER_GRACE = timedelta(minutes=20)
 
@@ -96,24 +99,48 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def main_owner():
+    if os.environ.get("NANOCLAW_IS_MAIN") == "1":
+        return os.environ.get("NANOCLAW_OWNER_SENDER_ID") or None
+    return None
+
+
 def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
     offset = 0
     while True:
         rows = conn.execute(
             """
-            SELECT m.id, m.sender_name, m.content, m.timestamp
-            FROM messages m
-            WHERE m.chat_jid = ? AND m.is_from_me = 0 AND m.is_bot_message = 0
-              AND julianday(m.timestamp) > julianday(?)
-              AND julianday(m.timestamp) < julianday(?)
-              AND NOT EXISTS (
+            WITH inbound AS (
+              SELECT *, CASE WHEN sender = ? THEN
+                'Unresolved owner message (' || id || ')'
+                END AS flag_header
+              FROM messages
+              WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
+                AND julianday(timestamp) > julianday(?)
+                AND julianday(timestamp) < julianday(?)
+            )
+            SELECT m.id, m.sender_name, m.content, m.timestamp, m.flag_header
+            FROM inbound m
+            WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
                   AND (r.is_from_me = 1 OR r.is_bot_message = 1)
                   AND (r.reply_to_message_id = m.id
                        OR r.reply_to_message_id = m.telegram_message_id)
               )
-              AND NOT EXISTS (
+              AND CASE WHEN m.flag_header IS NOT NULL THEN NOT EXISTS (
+                SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
+                  AND f.is_from_me = 1 AND f.is_bot_message = 1
+                  AND f.telegram_message_id IS NOT NULL
+                  AND julianday(f.timestamp) >= julianday(m.timestamp)
+                  AND (
+                    instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
+                    OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
+                  )
+                  AND instr(f.content || char(10),
+                            char(10) || m.flag_header || char(10)) > 0
+              )
+              ELSE NOT EXISTS (
                 SELECT 1 FROM reactions r WHERE r.message_chat_jid = m.chat_jid
                   AND r.message_id = m.id AND r.reactor_jid = 'bot@telegram'
               )
@@ -137,12 +164,13 @@ def candidates(conn, chat, now):
                         AND x.message_id = o.id AND x.reactor_jid = 'bot@telegram'
                     )
                   )
-              )
-            ORDER BY julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
+              ) END
+            ORDER BY (m.flag_header IS NULL), julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
+                main_owner(),
                 chat,
-                (now - timedelta(hours=24)).isoformat(),
+                (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
                 offset,
             ),
@@ -366,6 +394,22 @@ def classify(state):
     return answer["choice"], answer["confidence"]
 
 
+def owner_notice(flags, total):
+    notice = "Unresolved owner inputs"
+    remaining = total
+    for flag in flags:
+        proposed = f"{notice}\n{flag}"
+        footer = f"\nand {remaining - 1} more" if remaining > 1 else ""
+        # The host measures the notice in UTF-16 code units before sending.
+        if len((proposed + footer).encode("utf-16-le")) // 2 > MAX_OWNER_NOTICE_LENGTH:
+            break
+        notice = proposed
+        remaining -= 1
+    if remaining:
+        notice += f"\nand {remaining} more"
+    return notice
+
+
 def check(conn, chat, now, seen):
     deadline = time.monotonic() + CLASSIFY_BUDGET_SECONDS
     budget_reported = False
@@ -373,7 +417,17 @@ def check(conn, chat, now, seen):
     truncated = False
     main_flag = os.environ.get("NANOCLAW_IS_MAIN")
     is_main = {"1": True, "0": False}.get(main_flag or "")
+    flags = []
+    owner_count = 0
+    data = {}
     for candidate in candidates(conn, chat, now):
+        if candidate["flag_header"]:
+            owner_count += 1
+            if owner_count <= MAX_OWNER_FLAGS:
+                flags.append(f"{candidate['flag_header']}\n• {candidate['timestamp']}")
+            continue
+        if flags and not data:
+            data["owner_notice"] = owner_notice(flags, owner_count)
         # Each candidate is reviewed at most once while it remains eligible.
         if candidate["id"] in seen:
             current[candidate["id"]] = seen[candidate["id"]]
@@ -413,13 +467,13 @@ def check(conn, chat, now, seen):
             or ACTIONS.get(choice) == "claude"
             or (choice == "addressed_inline" and sampled(chat, candidate["id"]))
         ):
-            message = dict(candidate)
+            message = {key: candidate[key] for key in ("id", "sender_name", "content", "timestamp")}
             # Reserve the truncation marker and stdout newline before adding
             # a message. An individually oversized drop travels by ID so the
             # answering skill can read the original without blocking later drops.
             proposed = {
                 "wake_agent": True,
-                "data": {"chat_jid": chat, "messages": [message], "truncated": True},
+                "data": {**data, "chat_jid": chat, "messages": [message], "truncated": True},
             }
             if len(encoded(proposed)) + 1 > MAX_OUTPUT_BYTES:
                 message = {"id": candidate["id"]}
@@ -430,10 +484,13 @@ def check(conn, chat, now, seen):
                 continue
             drops.append(message)
         current[candidate["id"]] = choice
-    data = {"chat_jid": chat, "messages": drops} if drops else {}
+    if drops or flags:
+        data.update(chat_jid=chat, messages=drops)
+    if flags:
+        data["owner_notice"] = owner_notice(flags, owner_count)
     if truncated:
         data["truncated"] = True
-    return {"wake_agent": bool(drops), "data": data}, current
+    return {"wake_agent": bool(drops or flags), "data": data}, current
 
 
 def main():

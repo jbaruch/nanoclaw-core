@@ -134,6 +134,84 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
     ask.assert_not_called()
 
 
+@pytest.mark.parametrize("reply_to", [None, "explicit-check"])
+def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch, reply_to):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+
+    def add_message(mid, **fields):
+        message(conn, mid, chat_jid=chat, **fields)
+
+    taps = [f"owner-answer:{n:02}" for n in range(40)]
+    for mid in taps:
+        add_message(mid, sender="owner-id", reply_to_message_id="missing-card")
+    add_message("typed", sender="owner-id", telegram_message_id="124")
+    add_message("125", sender="owner-id")
+    ids = ["125", *taps, "typed"]
+    add_message("resolved", sender="owner-id", telegram_message_id="123")
+    add_message("answer", is_bot_message=1, reply_to_message_id="123")
+    add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
+
+    def sweep():
+        return module.check(conn, chat, NOW, {})[0]
+
+    first = sweep()
+    receipt = dict(is_from_me=1, is_bot_message=1, timestamp=NOW.isoformat())
+    add_message("pending", content=first["data"]["owner_notice"], **receipt)
+    assert sweep() == first
+    for offset in range(0, len(ids), 10):
+        notice = sweep()["data"]["owner_notice"]
+        expected = ["Unresolved owner inputs"]
+        for mid in ids[offset : offset + 10]:
+            expected.extend(
+                [
+                    f"Unresolved owner message ({mid})",
+                    "• 2025-01-02T11:30:00.000Z",
+                ]
+            )
+        remaining = len(ids) - offset - 10
+        if remaining > 0:
+            expected.append(f"and {remaining} more")
+        assert notice.splitlines() == expected
+        add_message(
+            f"flag-{offset}",
+            content="[M] " + notice,
+            telegram_message_id=str(offset + 200),
+            reply_to_message_id=reply_to,
+            **receipt,
+        )
+    assert sweep() == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+def test_owner_notice_reserves_room_for_the_remaining_count(checker):
+    module, _ = checker
+    entry = "Unresolved owner message (" + "1" * 1103 + ")\n• 2025-01-02T11:30:00.000Z"
+    notice = module.owner_notice([entry] * 3, 4)
+    assert len(notice.encode("utf-16-le")) // 2 <= 3500
+    assert notice == f"Unresolved owner inputs\n{entry}\n{entry}\nand 2 more"
+
+
+@pytest.mark.parametrize("mid", ["owner-answer:a", "10"])
+@pytest.mark.parametrize(("main", "sender"), [("0", "owner-id"), ("1", "someone-else")])
+def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, main, sender, mid):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", main)
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    message(conn, mid, sender=sender, reply_to_message_id="card")
+    ask = stub(monkeypatch, module, ["unanswered"])
+    payload, seen = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"] is True
+    [candidate] = payload["data"]["messages"]
+    assert candidate["id"] == mid
+    assert "flag_header" not in candidate
+    assert seen == {mid: "unanswered"}
+    ask.assert_called_once()
+
+
 @pytest.mark.parametrize("choice", ["addressed_inline", "no_request"])
 def test_no_drops_stays_silent_and_uses_seen_state(checker, monkeypatch, choice):
     module, conn = checker

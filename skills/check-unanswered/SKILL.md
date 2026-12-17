@@ -1,6 +1,6 @@
 ---
 name: check-unanswered
-description: Recover dropped requests in this chat. Use on the check-unanswered cadence wake or when asked to check whether a request in this chat was missed or left unanswered. Review only the supplied messages. Flag unresolved main-owner button taps and answer other open requests. Never scan or send to another chat.
+description: Recover dropped requests in this chat. Use on the check-unanswered cadence wake or when asked to check whether a request in this chat was missed or left unanswered. Review only the supplied messages. Flag unresolved Main owner inputs and answer other open requests. Never scan or send to another chat.
 cadence: "*/5 * * * *"
 agentModel: "claude-sonnet-5-5"
 script: "scripts/check-unanswered.py"
@@ -14,7 +14,7 @@ For helper lookup, use the [installed skill root contract](references/installed-
 
 ## Step 1 — Read the precheck result
 
-The Jev classifier at api.typesafe.ai receives ordinary candidates and bounded context from the current chat. Overdue main-owner taps go directly to review with a `flag_header`.
+The Jev classifier at api.typesafe.ai receives ordinary candidates and bounded context from the current chat. Overdue Main owner inputs, including typed replies and taps, go directly to review with a `flag_header`.
 
 For a cadence wake, use the supplied precheck data; do not run the script again.
 For an explicit check, run:
@@ -62,33 +62,37 @@ If `content` is absent:
 - If the row is missing or unreadable, or the full request cannot be retrieved,
   skip it. Do not guess or act on a partial request.
 
-### Main-owner taps with a `flag_header`
+### Main owner inputs with a `flag_header`
 
-Review the supplied taps together before answering any ordinary requests. The
-precheck offers at most three taps, oldest first. Read the original card and
-check replies linked to the synthetic tap ID, later unthreaded results, and
-any owner cancellation. A result for a different button tap, a reaction, an
-acknowledgement, or a promise does not resolve this tap. Record confirmed
-resolutions using the loaded skill's script with `--resolve-taps` followed by
-the resolved IDs as separate quoted arguments. Never record a resolution for
-an unreadable, uncertain, or merely flagged tap.
+Review the supplied inputs together before answering any ordinary requests. The
+precheck offers at most three, oldest first. Read the parent message for a
+typed reply or the original card for a tap. Check for a matching result in
+linked replies and later unthreaded messages, and for any owner cancellation.
+A reaction, an acknowledgement, or a promise does not resolve the input.
+Record confirmed resolutions using the loaded skill's script with
+`--resolve-owner-inputs` followed by the resolved IDs as separate quoted
+arguments. Never record a resolution for an unreadable, uncertain, or merely
+flagged input.
 
-Draft a single plain-text message for the unresolved taps. Use
-`Unresolved owner taps` as the first line, then each tap's supplied
+Draft a single plain-text message for the unresolved inputs. Use
+`Unresolved owner inputs` as the first line, then each input's supplied
 `flag_header` verbatim on its own line, followed by a short single-line
-description of the missed selection and card starting with `- `. Keep the
+description of the missed request or selection starting with `- `. Keep the
 supplied order. Immediately before sending, open a fresh read of the same
 chat and check for new results, cancellations, or delivered flags for each
-listed tap. Remove any resolved or already flagged items. If any remain,
+listed input. Remove any resolved or already flagged items. If any remain,
 send the message once through `mcp__nanoclaw__send_message` to the current
 main chat without `reply_to`. Record any newly confirmed resolutions after
-the send or skip. Do not execute or answer the taps. The host's stored
-delivery is the receipt. If delivery fails, leave the taps for the next sweep.
+the send or skip. The default session owns all Main owner inputs. Do not execute
+or answer them. The host's stored delivery is the receipt. If delivery fails,
+leave the inputs for the next sweep.
 
 ### Other requests
 
-If the current chat's trust rules or your review determine that no reply is
-appropriate, skip it without sending or reacting.
+Only consider messages without a `flag_header` here. Skip any Main owner input
+whose ownership you confirm from current chat context. If the current chat's
+trust rules or your review determine that no reply is appropriate, skip it
+without sending or reacting.
 Otherwise answer the original request in this chat, using its `id` as
 `reply_to` through `mcp__nanoclaw__send_message`. An acknowledgement
 alone does not answer a dropped request. Do not report the sweep or post a

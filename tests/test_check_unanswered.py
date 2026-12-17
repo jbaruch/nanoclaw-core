@@ -134,15 +134,21 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
     ask.assert_not_called()
 
 
-def test_overdue_owner_taps_retry_until_same_chat_delivery(checker, monkeypatch):
+@pytest.mark.parametrize(
+    ("first", "second", "label"),
+    [("owner-answer:a", "owner-answer:ab", "tap"), ("10", "100", "message")],
+)
+def test_overdue_owner_inputs_retry_until_same_chat_delivery(
+    checker, monkeypatch, first, second, label
+):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     ask = stub(monkeypatch, module, [])
-    first, second = "owner-answer:a", "owner-answer:ab"
-    for tap in (first, second):
-        message(conn, tap, sender="owner-id", reply_to_message_id="card")
+    for mid in (first, second):
+        message(conn, mid, sender="owner-id", reply_to_message_id="card")
     message(conn, "owner-answer:fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
+    message(conn, "fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
     conn.execute("INSERT INTO reactions VALUES (?, ?, ?)", (first, CHAT, "bot@telegram"))
     message(conn, "promise", is_from_me=1, reply_to_message_id=first, content="I'll handle it.")
 
@@ -153,7 +159,7 @@ def test_overdue_owner_taps_retry_until_same_chat_delivery(checker, monkeypatch)
 
     initial = review({first: "no_request", second: "unanswered"})
     assert [row["id"] for row in initial] == [first, second]
-    assert initial[0]["flag_header"] == f"Unresolved owner tap ({first})"
+    assert initial[0]["flag_header"] == f"Unresolved owner {label} ({first})"
     flag = {
         "is_from_me": 1,
         "is_bot_message": 1,
@@ -170,14 +176,17 @@ def test_overdue_owner_taps_retry_until_same_chat_delivery(checker, monkeypatch)
     ask.assert_not_called()
 
 
-def test_tap_batch_advances_after_resolution_and_combined_delivery(checker, monkeypatch):
+@pytest.mark.parametrize("mixed", [False, True])
+def test_owner_flag_batch_advances_after_resolution_and_combined_delivery(
+    checker, monkeypatch, mixed
+):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     ask = stub(monkeypatch, module, [])
-    taps = [f"owner-answer:{n}" for n in range(6)]
-    for n, tap in reversed(list(enumerate(taps))):
-        message(conn, tap, sender="owner-id", timestamp=f"2025-01-02T11:{30 + n}:00Z")
+    ids = [str(n) if mixed and n % 2 == 0 else f"owner-answer:{n}" for n in range(6)]
+    for n, mid in reversed(list(enumerate(ids))):
+        message(conn, mid, sender="owner-id", timestamp=f"2025-01-02T11:{30 + n}:00Z")
 
     def offered():
         payload, seen = module.check(conn, CHAT, NOW, {})
@@ -185,10 +194,12 @@ def test_tap_batch_advances_after_resolution_and_combined_delivery(checker, monk
         return payload["data"]["messages"]
 
     first_batch = offered()
-    assert [row["id"] for row in first_batch] == taps[:3]
-    assert module.main(("--resolve-taps", taps[0])) == 0
-    assert [row["id"] for row in offered()] == taps[1:4]
+    assert [row["id"] for row in first_batch] == ids[:3]
+    resolve = "--resolve-owner-inputs" if mixed else "--resolve-taps"
+    assert module.main((resolve, ids[0])) == 0
+    assert [row["id"] for row in offered()] == ids[1:4]
 
+    title = "Unresolved owner inputs" if mixed else "Unresolved owner taps"
     message(
         conn,
         "combined-flag",
@@ -197,27 +208,41 @@ def test_tap_batch_advances_after_resolution_and_combined_delivery(checker, monk
         telegram_message_id="12",
         timestamp="2025-01-02T11:50:00Z",
         content=(
-            "[M] Unresolved owner taps\n"
+            f"[M] {title}\n"
             f"{first_batch[1]['flag_header']}\n- First missed selection.\n"
             f"{first_batch[2]['flag_header']}\n- Second missed selection."
         ),
     )
-    assert [row["id"] for row in offered()] == taps[3:]
+    assert [row["id"] for row in offered()] == ids[3:]
     ask.assert_not_called()
 
 
+def test_owner_resolution_rejects_other_chat_and_sender(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    message(conn, "owner", sender="owner-id")
+    message(conn, "peer", sender="peer-id")
+    message(conn, "elsewhere", sender="owner-id", chat_jid="tg:-200")
+    for invalid in ("peer", "elsewhere"):
+        assert module.main(("--resolve-owner-inputs", "owner", invalid)) == 1
+        assert not module.resolved_marker(CHAT, "owner").exists()
+
+
+@pytest.mark.parametrize("mid", ["owner-answer:a", "10"])
 @pytest.mark.parametrize(("main", "sender"), [("0", "owner-id"), ("1", "someone-else")])
-def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, main, sender):
+def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, main, sender, mid):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", main)
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    tap = "owner-answer:a"
-    message(conn, tap, sender=sender)
-    ask = stub(monkeypatch, module, ["no_request"])
-    assert module.check(conn, CHAT, NOW, {}) == (
-        {"wake_agent": False, "data": {}},
-        {tap: "no_request"},
-    )
+    message(conn, mid, sender=sender, reply_to_message_id="card")
+    ask = stub(monkeypatch, module, ["unanswered"])
+    payload, seen = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"] is True
+    [candidate] = payload["data"]["messages"]
+    assert candidate["id"] == mid
+    assert "flag_header" not in candidate
+    assert seen == {mid: "unanswered"}
     ask.assert_called_once()
 
 

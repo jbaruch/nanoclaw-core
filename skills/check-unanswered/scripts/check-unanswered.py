@@ -85,8 +85,8 @@ REVIEW_REQUIRED = "review_required"
 STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
-MAX_OWNER_TAPS = 3
-TAP_LOOKBACK = timedelta(hours=24)
+MAX_OWNER_FLAGS = 3
+CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
 # The default session answers without a progress reaction, often over several
@@ -99,25 +99,28 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def resolved_marker(chat, tap_id):
-    key = hashlib.sha256(encoded([chat, tap_id])).hexdigest()
+def resolved_marker(chat, message_id):
+    key = hashlib.sha256(encoded([chat, message_id])).hexdigest()
     return STATE_PATH.parent / "resolved-taps" / key
+
+
+def main_owner():
+    if os.environ.get("NANOCLAW_IS_MAIN") == "1":
+        return os.environ.get("NANOCLAW_OWNER_SENDER_ID") or None
+    return None
 
 
 def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
-    owner = (
-        os.environ.get("NANOCLAW_OWNER_SENDER_ID")
-        if os.environ.get("NANOCLAW_IS_MAIN") == "1"
-        else None
-    )
     offset = 0
     while True:
         rows = conn.execute(
             """
             WITH inbound AS (
-              SELECT *, CASE WHEN sender = ? AND id GLOB 'owner-answer:*'
-                THEN 'Unresolved owner tap (' || id || ')' END AS flag_header
+              SELECT *, CASE WHEN sender = ? THEN
+                CASE WHEN id GLOB 'owner-answer:*' THEN 'Unresolved owner tap ('
+                     ELSE 'Unresolved owner message (' END || id || ')'
+                END AS flag_header
               FROM messages
               WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
                 AND julianday(timestamp) > julianday(?)
@@ -135,7 +138,11 @@ def candidates(conn, chat, now):
                     instr(f.content, '[M] ' || m.flag_header || char(10)) = 1
                     OR instr(f.content, m.flag_header || char(10)) = 1
                     OR (
-                      instr(f.content, '[M] Unresolved owner taps' || char(10)) = 1
+                      (
+                        instr(f.content, '[M] Unresolved owner taps' || char(10)) = 1
+                        OR instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
+                        OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
+                      )
                       AND instr(f.content || char(10),
                                 char(10) || m.flag_header || char(10)) > 0
                     )
@@ -175,9 +182,9 @@ def candidates(conn, chat, now):
             ORDER BY julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
-                owner or None,
+                main_owner(),
                 chat,
-                (now - TAP_LOOKBACK).isoformat(),
+                (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
                 offset,
             ),
@@ -406,15 +413,16 @@ def check(conn, chat, now, seen):
     budget_reported = False
     drops, current = [], {}
     truncated = False
-    tap_count = 0
+    owner_flag_count = 0
     main_flag = os.environ.get("NANOCLAW_IS_MAIN")
     is_main = {"1": True, "0": False}.get(main_flag or "")
     for candidate in candidates(conn, chat, now):
         flag_header = candidate["flag_header"]
-        # Retry taps until review confirms resolution or the host stores a flag.
+        # Retry owner inputs until review confirms resolution or the host stores a flag.
         # Other candidates are reviewed once while eligible.
         if flag_header and (
-            tap_count >= MAX_OWNER_TAPS or resolved_marker(chat, candidate["id"]).is_file()
+            owner_flag_count >= MAX_OWNER_FLAGS
+            or resolved_marker(chat, candidate["id"]).is_file()
         ):
             continue
         if not flag_header and candidate["id"] in seen:
@@ -479,7 +487,7 @@ def check(conn, chat, now, seen):
                 # Unrecorded, so the next run classifies and offers it.
                 continue
             drops.append(message)
-            tap_count += bool(flag_header)
+            owner_flag_count += bool(flag_header)
         if not flag_header:
             current[candidate["id"]] = choice
     data = {"chat_jid": chat, "messages": drops} if drops else {}
@@ -494,17 +502,37 @@ def main(args: Sequence[str] = ()):
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
         if args:
-            tap_ids = args[1:]
+            command, *message_ids = args
+            owner = main_owner()
             if (
-                args[0] != "--resolve-taps"
-                or os.environ.get("NANOCLAW_IS_MAIN") != "1"
-                or not os.environ.get("NANOCLAW_OWNER_SENDER_ID")
-                or not 1 <= len(tap_ids) <= MAX_OWNER_TAPS
-                or not all(tap_id.startswith("owner-answer:") for tap_id in tap_ids)
+                command not in ("--resolve-owner-inputs", "--resolve-taps")
+                or not owner
+                or not 1 <= len(message_ids) <= MAX_OWNER_FLAGS
+                or (
+                    command == "--resolve-taps"
+                    and not all(mid.startswith("owner-answer:") for mid in message_ids)
+                )
             ):
-                raise ValueError("Invalid resolved tap disposition")
-            for tap_id in tap_ids:
-                marker = resolved_marker(chat, tap_id)
+                raise ValueError("Invalid resolved owner input disposition")
+            if command == "--resolve-owner-inputs":
+                db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
+                conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+                try:
+                    for mid in message_ids:
+                        row = conn.execute(
+                            """
+                            SELECT 1 FROM messages
+                            WHERE chat_jid = ? AND id = ? AND sender = ?
+                              AND is_from_me = 0 AND is_bot_message = 0
+                            """,
+                            (chat, mid, owner),
+                        ).fetchone()
+                        if row is None:
+                            raise ValueError("Resolution requires a Main owner input")
+                finally:
+                    conn.close()
+            for mid in message_ids:
+                marker = resolved_marker(chat, mid)
                 marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 marker.touch(mode=0o600, exist_ok=True)
             return 0
@@ -536,7 +564,7 @@ def main(args: Sequence[str] = ()):
             conn.close()
         for marker in (STATE_PATH.parent / "resolved-taps").glob("*"):
             try:
-                if marker.stat().st_mtime < (now - TAP_LOOKBACK).timestamp():
+                if marker.stat().st_mtime < (now - CANDIDATE_LOOKBACK).timestamp():
                     marker.unlink(missing_ok=True)
             except FileNotFoundError:
                 pass

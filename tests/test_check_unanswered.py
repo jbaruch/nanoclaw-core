@@ -134,7 +134,8 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
     ask.assert_not_called()
 
 
-def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch):
+@pytest.mark.parametrize("reply_to", [None, "explicit-check"])
+def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch, reply_to):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
@@ -167,10 +168,27 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch)
             f"flag-{offset}",
             content="[M] " + notice,
             telegram_message_id=str(offset + 200),
+            reply_to_message_id=reply_to,
             **receipt,
         )
     assert sweep() == {"wake_agent": False, "data": {}}
     ask.assert_not_called()
+
+
+def test_owner_notice_escapes_preview_after_truncating(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    prefix = "x" * 95
+    message(conn, "owner-input", sender="owner-id", content=prefix + "'<&>\" omitted")
+
+    payload, _ = module.check(conn, CHAT, NOW, {})
+
+    assert payload["data"]["owner_notice"].splitlines() == [
+        "Unresolved owner inputs",
+        "Unresolved owner message (owner-input)",
+        f"- {prefix}'&lt;&amp;&gt;\"",
+    ]
 
 
 @pytest.mark.parametrize("mid", ["owner-answer:a", "10"])

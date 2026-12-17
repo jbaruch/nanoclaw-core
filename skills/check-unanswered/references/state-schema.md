@@ -56,11 +56,12 @@ requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 For overdue inputs from the host-identified Main owner, the script bypasses Jev
 and old seen results. A linked bot reply excludes the input. Each sweep lists
 the oldest ten remaining inputs in one notice plus a count of additional inputs.
-A delivered receipt is a standalone bot
-message in the same chat with a Telegram message ID and an exact
-`flag_header` line under `Unresolved owner inputs`, optionally after `[M] `
-on the batch title. The receipt itself records which inputs were flagged. No flag state is written
-on selection. The seen file retains the version 2 shape from main. Rewriting
+A delivered receipt is a bot message in the same chat with a Telegram message
+ID and an exact `flag_header` line under `Unresolved owner inputs`, optionally
+prefixed with `[M] ` on the batch title. This covers standalone cadence notices
+and notices threaded to explicit check requests. The receipt itself records
+which inputs were flagged. No flag state is written on selection. The seen file
+retains the version 2 shape from main. Rewriting
 the file drops any obsolete `offered` field from earlier PR builds.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.

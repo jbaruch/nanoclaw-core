@@ -18,6 +18,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cache
+from html import escape
 from itertools import chain, groupby, islice
 from pathlib import Path
 
@@ -131,7 +132,6 @@ def candidates(conn, chat, now):
                 SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
                   AND f.is_from_me = 1 AND f.is_bot_message = 1
                   AND f.telegram_message_id IS NOT NULL
-                  AND f.reply_to_message_id IS NULL
                   AND julianday(f.timestamp) >= julianday(m.timestamp)
                   AND (
                     instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
@@ -416,7 +416,7 @@ def check(conn, chat, now, seen):
             owner_count += 1
             if owner_count <= MAX_OWNER_FLAGS:
                 preview = " ".join((candidate["content"] or "").split())[:100]
-                flags.append(f"{header}\n- {preview}")
+                flags.append(f"{header}\n- {escape(preview, quote=False)}")
             continue
         if flags and not data:
             data["owner_notice"] = owner_notice(flags, owner_count)

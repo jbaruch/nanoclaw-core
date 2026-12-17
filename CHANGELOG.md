@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.193 — 2026-12-17
+
+- fix(check-unanswered): flag only real silences, with readable linked notices (#172)
+
 ## 0.1.192 — 2026-12-17
 
 - fix(check-unanswered): flag missed owner taps instead of answering them (#171)

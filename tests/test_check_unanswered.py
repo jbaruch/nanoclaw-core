@@ -498,11 +498,11 @@ def test_failed_link_keeps_clipped_and_escaped_previews(checker, monkeypatch):
     notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
     assert notice.splitlines() == [
         "⏳",
-        '• 02.01 11:30 · 👆 «"Yes" &amp; go &gt; back» → «Card '
+        '• 02.01 11:30 UTC · 👆 «"Yes" &amp; go &gt; back» → «Card '
         + "y" * 55
         + "…»"
         + module.receipt_marker(chat, "owner-answer:missing"),
-        "• 02.01 11:30 · «It's &lt;review&gt; &amp; "
+        "• 02.01 11:30 UTC · «It's &lt;review&gt; &amp; "
         + "x" * 64
         + "…»"
         + module.receipt_marker(chat, "unlinked"),

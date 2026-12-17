@@ -530,7 +530,8 @@ def owner_entry(conn, chat, candidate, zone):
         excerpt = f'<a href="{url}">{excerpt}</a>'
     if is_tap:
         excerpt = f"👆 «{preview}» → {excerpt}"
-    return f"• {local:%d.%m %H:%M} · {excerpt}{receipt_marker(chat, message_id)}"
+    when = f"{local:%d.%m %H:%M}" + ("" if zone is not None else " UTC")
+    return f"• {when} · {excerpt}{receipt_marker(chat, message_id)}"
 
 
 def owner_notice(flags, total):

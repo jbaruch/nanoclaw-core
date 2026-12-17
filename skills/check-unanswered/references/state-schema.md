@@ -61,8 +61,8 @@ answer. For the grace-window rule, messages without a topic match each other,
 and owner notices recognized by the receipt matcher do not count as answers.
 Each sweep uses the `⏳` header and lists the oldest inputs that fit within
 the script-owned bounds, with `+N` for any additional inputs. It uses the
-operator's current zone from the `current-tz` helper, falling back to UTC when
-the helper has no usable zone. Typed inputs appear as
+operator's current zone from the `current-tz` helper, falling back to UTC
+with a ` UTC` suffix when the helper has no usable zone. Typed inputs appear as
 `• DD.MM HH:MM · «<excerpt>»` and taps as
 `• DD.MM HH:MM · 👆 «<button>» → «<card excerpt>»`. The quoted message or card
 excerpt links to the original when query-history resolves a link. Otherwise

@@ -346,6 +346,41 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     ask.assert_not_called()
 
 
+@pytest.mark.parametrize("prefix", ["", "[M] "], ids=["bare", "host-prefixed"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
+def test_owner_notice_does_not_handle_newer_input(checker, monkeypatch, prefix, legacy):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "a", sender="owner-id", content="First request", timestamp="2025-01-02T11:00:00Z")
+    message(
+        conn, "b", sender="owner-id", content="Second request", timestamp="2025-01-02T11:10:00Z"
+    )
+
+    first_sweep = NOW.replace(hour=11, minute=21)
+    payload, seen = module.check(conn, CHAT, first_sweep, {})
+    notice = payload["data"]["owner_notice"]
+    assert "First request" in notice
+    assert "Second request" not in notice
+    if legacy:
+        notice = "Unresolved owner inputs\nUnresolved owner message (a)\n• First request"
+    message(
+        conn,
+        "notice",
+        content=prefix + notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="501",
+        timestamp=first_sweep.isoformat(),
+    )
+
+    payload, _ = module.check(conn, CHAT, first_sweep.replace(minute=31), seen)
+    assert payload["wake_agent"] is True
+    assert "Second request" in payload["data"]["owner_notice"]
+    assert "First request" not in payload["data"]["owner_notice"]
+
+
 def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch):
     module, conn = checker
     chat = "tg:-1001234567890"

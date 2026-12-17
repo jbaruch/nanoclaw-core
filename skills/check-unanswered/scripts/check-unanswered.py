@@ -123,9 +123,16 @@ def receipt_marker(chat, message_id):
     return "".join(chr(0xFE00 + int(digit, 16)) for digit in digest)
 
 
+def is_owner_notice(content):
+    return isinstance(content, str) and content.removeprefix("[M] ").startswith(
+        (OWNER_NOTICE_HEADER + "\n", "Unresolved owner inputs\n")
+    )
+
+
 def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
     conn.create_function("owner_receipt_marker", 2, receipt_marker, deterministic=True)
+    conn.create_function("is_owner_notice", 1, is_owner_notice, deterministic=True)
     offset = 0
     while True:
         rows = conn.execute(
@@ -151,7 +158,8 @@ def candidates(conn, chat, now):
                       (m.id GLOB 'owner-answer:*'
                        AND r.reply_to_message_id = m.reply_to_message_id)
                       OR (r.thread_id IS m.thread_id
-                          AND julianday(r.timestamp) <= julianday(m.timestamp, ?))
+                          AND julianday(r.timestamp) <= julianday(m.timestamp, ?)
+                          AND NOT is_owner_notice(r.content))
                     ))
                   )
               )
@@ -160,12 +168,7 @@ def candidates(conn, chat, now):
                   AND f.is_from_me = 1 AND f.is_bot_message = 1
                   AND f.telegram_message_id IS NOT NULL
                   AND julianday(f.timestamp) >= julianday(m.timestamp)
-                  AND (
-                    instr(f.content, '[M] ' || ? || char(10)) = 1
-                    OR instr(f.content, ? || char(10)) = 1
-                    OR instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
-                    OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
-                  )
+                  AND is_owner_notice(f.content)
                   AND (
                     instr(f.content || char(10),
                           owner_receipt_marker(m.chat_jid, m.id) || char(10)) > 0
@@ -207,8 +210,6 @@ def candidates(conn, chat, now):
                 (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
                 f"+{ANSWER_GRACE.total_seconds():g} seconds",
-                OWNER_NOTICE_HEADER,
-                OWNER_NOTICE_HEADER,
                 offset,
             ),
         ).fetchall()

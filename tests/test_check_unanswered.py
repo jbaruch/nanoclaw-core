@@ -173,22 +173,22 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     assert sweep() == first
     for offset in range(0, len(ids), 10):
         notice = sweep()["data"]["owner_notice"]
-        expected = ["Без ответа:"]
+        expected = ["No reply:"]
         for mid in ids[offset : offset + 10]:
             marker = module.receipt_marker(chat, mid)
             if mid in taps:
                 line = (
-                    "• 2 янв, 05:30 · Нажал <i>«AyeAye, what is 2 + 2?»</i>"
-                    " на карточке <i>«Текст карточки недоступен»</i>"
+                    "• 2 Jan, 05:30 · Tapped <i>«AyeAye, what is 2 + 2?»</i>"
+                    " on card <i>«Card text unavailable»</i>"
                 )
             else:
-                line = "• 2 янв, 05:30 · Сообщение <i>«AyeAye, what is 2 + 2?»</i>"
+                line = "• 2 Jan, 05:30 · Message <i>«AyeAye, what is 2 + 2?»</i>"
                 if mid == "typed":
-                    line += ' · <a href="https://t.me/c/1234567890/124">Открыть сообщение</a>'
+                    line += ' · <a href="https://t.me/c/1234567890/124">Open message</a>'
             expected.append(line + marker)
         remaining = len(ids) - offset - 10
         if remaining > 0:
-            expected.append(f"и ещё {remaining}")
+            expected.append(f"and {remaining} more")
         assert notice.splitlines() == expected
         add_message(
             f"flag-{offset}",
@@ -300,6 +300,7 @@ def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(check
 
     payload, _ = module.check(conn, chat, NOW, {})
     assert payload["wake_agent"] is True
+    assert payload["data"]["owner_notice"].startswith("Без ответа:\n")
     assert "Добавь доставку в смету" in payload["data"]["owner_notice"]
     assert "Смета на ремонт" not in payload["data"]["owner_notice"]
     ask.assert_not_called()
@@ -348,9 +349,9 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     assert payload["wake_agent"] is True
     notice = payload["data"]["owner_notice"]
     assert notice == (
-        "Без ответа:\n"
-        "• 2 янв, 05:30 · Нажал <i>«AyeAye, what is 2 + 2?»</i>"
-        " на карточке <i>«Текст карточки недоступен»</i>" + module.receipt_marker(CHAT, mid)
+        "No reply:\n"
+        "• 2 Jan, 05:30 · Tapped <i>«AyeAye, what is 2 + 2?»</i>"
+        " on card <i>«Card text unavailable»</i>" + module.receipt_marker(CHAT, mid)
     )
     message(
         conn,
@@ -405,7 +406,8 @@ def test_owner_notice_does_not_handle_newer_input(checker, monkeypatch, prefix, 
     assert "First request" not in payload["data"]["owner_notice"]
 
 
-def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch):
+@pytest.mark.parametrize("russian", [False, True], ids=["english", "russian"])
+def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch, russian):
     module, conn = checker
     chat = "tg:-1001234567890"
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
@@ -429,7 +431,7 @@ def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypa
         telegram_message_id="841",
         thread_id="17",
         timestamp="2025-01-02T11:25:00Z",
-        content="<b>Renewal reminder</b> for the workshop &amp; studio insurance.",
+        content="<b>Продление</b> for the workshop &amp; studio insurance.",
     )
     message(
         conn,
@@ -439,19 +441,43 @@ def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypa
         reply_to_message_id="841",
         thread_id="17",
         timestamp="2025-01-02T11:33:00Z",
-        content="Remind me tomorrow",
+        content="Напомни завтра" if russian else "Remind me tomorrow",
     )
     notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
-    assert notice.splitlines() == [
-        "Без ответа:",
-        '• 2 янв, 05:30 · Сообщение <i>«Please send the "R&amp;D" budget for items &lt; $500?»</i>'
-        ' · <a href="https://t.me/c/1234567890/17/842">Открыть сообщение</a>'
-        + module.receipt_marker(chat, "typed"),
-        "• 2 янв, 05:33 · Нажал <i>«Remind me tomorrow»</i>"
-        " на карточке <i>«Renewal reminder for the workshop &amp; studio insurance.»</i>"
-        ' · <a href="https://t.me/c/1234567890/17/841">Открыть карточку</a>'
-        + module.receipt_marker(chat, "owner-answer:tap"),
-    ]
+    if russian:
+        expected = [
+            "Без ответа:",
+            '• 2 янв, 05:30 · Сообщение <i>«Please send the "R&amp;D" budget'
+            " for items &lt; $500?»</i>"
+            ' · <a href="https://t.me/c/1234567890/17/842">Открыть сообщение</a>',
+            "• 2 янв, 05:33 · Нажал <i>«Напомни завтра»</i>"
+            " на карточке <i>«Продление for the workshop &amp; studio insurance.»</i>"
+            ' · <a href="https://t.me/c/1234567890/17/841">Открыть карточку</a>',
+        ]
+    else:
+        expected = [
+            "No reply:",
+            '• 2 Jan, 05:30 · Message <i>«Please send the "R&amp;D" budget'
+            " for items &lt; $500?»</i>"
+            ' · <a href="https://t.me/c/1234567890/17/842">Open message</a>',
+            "• 2 Jan, 05:33 · Tapped <i>«Remind me tomorrow»</i>"
+            " on card <i>«Продление for the workshop &amp; studio insurance.»</i>"
+            ' · <a href="https://t.me/c/1234567890/17/841">Open card</a>',
+        ]
+    expected[1] += module.receipt_marker(chat, "typed")
+    expected[2] += module.receipt_marker(chat, "owner-answer:tap")
+    assert notice.splitlines() == expected
+    message(
+        conn,
+        "notice",
+        chat_jid=chat,
+        content="[M] " + notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="843",
+        timestamp=NOW.isoformat(),
+    )
+    assert module.check(conn, chat, NOW, {})[0] == {"wake_agent": False, "data": {}}
     ask.assert_not_called()
 
 
@@ -480,13 +506,13 @@ def test_failed_link_keeps_clipped_and_escaped_previews(checker, monkeypatch):
     )
     notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
     assert notice.splitlines() == [
-        "Без ответа:",
-        '• 2 янв, 11:30 UTC · Нажал <i>«"Yes" &amp; go &gt; back»</i>'
-        + " на карточке <i>«Card "
+        "No reply:",
+        '• 2 Jan, 11:30 UTC · Tapped <i>«"Yes" &amp; go &gt; back»</i>'
+        + " on card <i>«Card "
         + "y" * 55
         + "…»</i>"
         + module.receipt_marker(chat, "owner-answer:missing"),
-        "• 2 янв, 11:30 UTC · Сообщение <i>«It's &lt;review&gt; &amp; "
+        "• 2 Jan, 11:30 UTC · Message <i>«It's &lt;review&gt; &amp; "
         + "x" * 64
         + "…»</i>"
         + module.receipt_marker(chat, "unlinked"),
@@ -558,10 +584,11 @@ def test_legacy_delivered_notice_still_counts_as_receipt(checker, monkeypatch):
 
 def test_owner_notice_reserves_room_for_the_remaining_count(checker):
     module, _ = checker
-    entry = "• 2 янв, 05:30 · Сообщение " + "📦" * 567
-    notice = module.owner_notice([entry] * 3, 4)
+    entry = "• 2 Jan, 05:30 · Message " + "📦" * 570
+    lines = {"en": entry, "ru": entry.replace("Jan, 05:30 · Message", "янв, 05:30 · Сообщение")}
+    notice = module.owner_notice([(False, lines), (False, lines), (True, lines)], 4)
     assert len(("[M] " + notice).encode("utf-16-le")) // 2 <= 3500
-    assert notice == f"Без ответа:\n{entry}\n{entry}\nи ещё 2"
+    assert notice == f"No reply:\n{entry}\n{entry}\nand 2 more"
 
 
 @pytest.mark.parametrize("mid", ["owner-answer:a", "10"])

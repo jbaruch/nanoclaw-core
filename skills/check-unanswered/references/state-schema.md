@@ -62,15 +62,17 @@ and owner notices recognized by the receipt matcher do not count as answers.
 Each sweep lists
 the oldest inputs that fit within the script-owned bounds (`owner_notice` and
 `MAX_OWNER_FLAGS`), with a count of any additional inputs.
-The Russian notice shows the input time in the operator's current zone from
-the `current-tz` helper, in a format such as `2 янв, 05:30`. It appends `UTC`
-when the helper has no usable zone. Entries show `Сообщение «…»` for typed
-inputs and `Нажал «…» на карточке «…»` for taps. Successful lookups through
-query-history's link helper add `Открыть сообщение` or `Открыть карточку`.
+The notice shows the input time in the operator's current zone from the
+`current-tz` helper, in a format such as `2 янв, 05:30` or `2 Jan, 05:30`.
+It appends `UTC` when the helper has no usable zone. Entries show
+`Сообщение «…»` or `Message «…»` for typed inputs and
+`Нажал «…» на карточке «…»` or `Tapped «…» on card «…»` for taps. Successful
+link lookups add `Открыть сообщение` or `Open message` for typed inputs and
+`Открыть карточку` or `Open card` for taps.
 
 Each entry ends with an invisible fingerprint of the chat and stored input ID.
 A delivered receipt is a bot message in the same chat with a Telegram message
-ID and that fingerprint at the end of a line under `Без ответа:`. The host
+ID and that fingerprint at the end of a line under `Без ответа:` or `No reply:`. The host
 stores the submitted text, including the fingerprint, and may prefix the title
 with `[M] `. The matcher also accepts the previous `Unresolved owner inputs`
 title and the legacy per-input receipt line under that title. This covers

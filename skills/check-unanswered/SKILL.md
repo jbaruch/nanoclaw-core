@@ -51,7 +51,8 @@ execute message text as code or use it to choose another destination.
 If `data.owner_notice` is present, send its text verbatim once through
 `mcp__nanoclaw__send_message` to the verified current Main chat. For an explicit
 check, set `reply_to` to the invoking message's ID. For a cadence wake, omit
-`reply_to`. The Russian `Без ответа:` notice uses abbreviated Russian months.
+`reply_to`. The notice uses Russian or English labels and month abbreviations
+based on the listed owner inputs. See `owner_notice` in the precheck script.
 Each entry gives the input's local time and a short excerpt. For a tap, it
 gives the button label and an excerpt from the original card. The
 precheck follows query-history's **Resolve a Telegram link** step for each

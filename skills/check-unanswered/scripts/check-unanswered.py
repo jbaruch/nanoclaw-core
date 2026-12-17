@@ -23,6 +23,7 @@ from functools import cache
 from html import escape, unescape
 from itertools import chain, groupby, islice
 from pathlib import Path
+from unicodedata import name
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SKILLS_ROOT = Path(__file__).resolve().parents[2]
@@ -98,12 +99,16 @@ CLASSIFY_BUDGET_SECONDS = 120
 # minutes. Leave its turn alone; a real drop is eligible within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
 ANSWER_GRACE = timedelta(minutes=20)
-OWNER_NOTICE_HEADER = "Без ответа:"
+OWNER_NOTICE_HEADERS = {"ru": "Без ответа:", "en": "No reply:"}
+RECEIPT_HEADINGS = tuple(
+    header + "\n" for header in (*OWNER_NOTICE_HEADERS.values(), "Unresolved owner inputs")
+)
 # Match the compact date format in nanoclaw-admin's morning-brief-cfp.py.
 RU_MONTH_ABBR = {
     1: "янв", 2: "фев", 3: "мар", 4: "апр", 5: "май", 6: "июн",
     7: "июл", 8: "авг", 9: "сен", 10: "окт", 11: "ноя", 12: "дек",
 }
+EN_MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def encoded(value):
@@ -125,7 +130,7 @@ def receipt_marker(chat, message_id):
 
 def is_owner_notice(content):
     return isinstance(content, str) and content.removeprefix("[M] ").startswith(
-        (OWNER_NOTICE_HEADER + "\n", "Unresolved owner inputs\n")
+        RECEIPT_HEADINGS
     )
 
 
@@ -509,17 +514,8 @@ def owner_entry(conn, chat, candidate, zone):
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
     local = instant.astimezone(zone or timezone.utc)
-    local_time = f"{local.day} {RU_MONTH_ABBR[local.month]}, {local:%H:%M}"
-    if zone is None:
-        local_time += " UTC"
-
-    if is_tap:
-        label = snippet(candidate["content"], 80) or "Подпись кнопки недоступна"
-        card = snippet(card_text(conn, chat, candidate), 60) or "Текст карточки недоступен"
-        description = f"Нажал <i>«{label}»</i> на карточке <i>«{card}»</i>"
-    else:
-        preview = snippet(candidate["content"], 80)
-        description = f"Сообщение <i>«{preview}»</i>" if preview else "Сообщение без текста"
+    preview = snippet(candidate["content"], 80)
+    card = snippet(card_text(conn, chat, candidate), 60) if is_tap else ""
 
     resolved = helper_result(
         "query-history/scripts/resolve-telegram-link.py",
@@ -533,26 +529,53 @@ def owner_entry(conn, chat, candidate, zone):
         ),
     )
     url = resolved.get("url")
-    if url and resolved.get("chat_jid") == chat and resolved.get("linked_button_card") == is_tap:
-        label = "Открыть карточку" if is_tap else "Открыть сообщение"
-        description += f' · <a href="{url}">{label}</a>'
-    return f"• {local_time} · {description}" + receipt_marker(chat, message_id)
+    if resolved.get("chat_jid") != chat or resolved.get("linked_button_card") != is_tap:
+        url = None
+    marker = receipt_marker(chat, message_id)
+    lines = {}
+    for language in OWNER_NOTICE_HEADERS:
+        russian = language == "ru"
+        month = RU_MONTH_ABBR[local.month] if russian else EN_MONTH_ABBR[local.month - 1]
+        local_time = f"{local.day} {month}, {local:%H:%M}"
+        if zone is None:
+            local_time += " UTC"
+        if is_tap:
+            label = preview or (
+                "Подпись кнопки недоступна" if russian else "Button label unavailable"
+            )
+            card_preview = card or (
+                "Текст карточки недоступен" if russian else "Card text unavailable"
+            )
+            if russian:
+                description = f"Нажал <i>«{label}»</i> на карточке <i>«{card_preview}»</i>"
+            else:
+                description = f"Tapped <i>«{label}»</i> on card <i>«{card_preview}»</i>"
+            link_label = "Открыть карточку" if russian else "Open card"
+        else:
+            message_label = "Сообщение" if russian else "Message"
+            empty_message = (
+                "Сообщение без текста" if russian else "Message without text"
+            )
+            description = f"{message_label} <i>«{preview}»</i>" if preview else empty_message
+            link_label = "Открыть сообщение" if russian else "Open message"
+        if url:
+            description += f' · <a href="{url}">{link_label}</a>'
+        lines[language] = f"• {local_time} · {description}{marker}"
+    return any("CYRILLIC" in name(char, "") for char in preview), lines
 
 
 def owner_notice(flags, total):
-    notice = OWNER_NOTICE_HEADER
-    remaining = total
-    for flag in flags:
-        proposed = f"{notice}\n{flag}"
-        footer = f"\nи ещё {remaining - 1}" if remaining > 1 else ""
+    # Choose the language from the longest prefix that fits, including its footer.
+    for count in range(len(flags), -1, -1):
+        listed = flags[:count]
+        language = "ru" if any(has_cyrillic for has_cyrillic, _ in listed) else "en"
+        lines = [OWNER_NOTICE_HEADERS[language], *(entry[language] for _, entry in listed)]
+        if remaining := total - count:
+            lines.append(f"и ещё {remaining}" if language == "ru" else f"and {remaining} more")
+        notice = "\n".join(lines)
         # The host measures the notice in UTF-16 code units before sending.
-        if len(("[M] " + proposed + footer).encode("utf-16-le")) // 2 > MAX_OWNER_NOTICE_LENGTH:
-            break
-        notice = proposed
-        remaining -= 1
-    if remaining:
-        notice += f"\nи ещё {remaining}"
-    return notice
+        if len(("[M] " + notice).encode("utf-16-le")) // 2 <= MAX_OWNER_NOTICE_LENGTH:
+            return notice
 
 
 def check(conn, chat, now, seen):
@@ -632,10 +655,10 @@ def check(conn, chat, now, seen):
                 continue
             drops.append(message)
         current[candidate["id"]] = choice
+    if flags and not data:
+        data["owner_notice"] = owner_notice(flags, owner_count)
     if drops or flags:
         data.update(chat_jid=chat, messages=drops)
-    if flags:
-        data["owner_notice"] = owner_notice(flags, owner_count)
     if truncated:
         data["truncated"] = True
     return {"wake_agent": bool(drops or flags), "data": data}, current

@@ -157,8 +157,7 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch)
         notice = sweep()["data"]["owner_notice"]
         expected = ["Unresolved owner inputs"]
         for mid in ids[offset : offset + 10]:
-            kind = "tap" if mid.startswith("owner-answer:") else "message"
-            expected.extend([f"Unresolved owner {kind} ({mid})", "- AyeAye, what is 2 + 2?"])
+            expected.extend([f"Unresolved owner message ({mid})", "- AyeAye, what is 2 + 2?"])
         remaining = len(ids) - offset - 10
         if remaining > 0:
             expected.append(f"and {remaining} more")

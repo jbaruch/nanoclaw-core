@@ -112,8 +112,7 @@ def candidates(conn, chat, now):
             """
             WITH inbound AS (
               SELECT *, CASE WHEN sender = ? THEN
-                CASE WHEN id GLOB 'owner-answer:*' THEN 'Unresolved owner tap ('
-                     ELSE 'Unresolved owner message (' END || id || ')'
+                'Unresolved owner message (' || id || ')'
                 END AS flag_header
               FROM messages
               WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
@@ -135,18 +134,11 @@ def candidates(conn, chat, now):
                   AND f.reply_to_message_id IS NULL
                   AND julianday(f.timestamp) >= julianday(m.timestamp)
                   AND (
-                    instr(f.content, '[M] ' || m.flag_header || char(10)) = 1
-                    OR instr(f.content, m.flag_header || char(10)) = 1
-                    OR (
-                      (
-                        instr(f.content, '[M] Unresolved owner taps' || char(10)) = 1
-                        OR instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
-                        OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
-                      )
-                      AND instr(f.content || char(10),
-                                char(10) || m.flag_header || char(10)) > 0
-                    )
+                    instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
+                    OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
                   )
+                  AND instr(f.content || char(10),
+                            char(10) || m.flag_header || char(10)) > 0
               )
               ELSE NOT EXISTS (
                 SELECT 1 FROM reactions r WHERE r.message_chat_jid = m.chat_jid

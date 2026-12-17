@@ -59,8 +59,7 @@ the oldest ten remaining inputs in one notice plus a count of additional inputs.
 A delivered receipt is a standalone bot
 message in the same chat with a Telegram message ID and an exact
 `flag_header` line under `Unresolved owner inputs`, optionally after `[M] `
-on the batch title. Existing receipts under `[M] Unresolved owner taps` and
-single-item flags with the header on the first line also count. The receipt itself records which inputs were flagged. No flag state is written
+on the batch title. The receipt itself records which inputs were flagged. No flag state is written
 on selection. The seen file retains the version 2 shape from main. Rewriting
 the file drops any obsolete `offered` field from earlier PR builds.
 This uses script-delegation's precheck envelope and stateful-artifacts'

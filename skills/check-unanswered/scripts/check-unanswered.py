@@ -148,7 +148,8 @@ def candidates(conn, chat, now):
                     r.reply_to_message_id = m.id
                     OR r.reply_to_message_id = m.telegram_message_id
                     OR (m.is_owner AND (
-                      r.reply_to_message_id = m.reply_to_message_id
+                      (m.id GLOB 'owner-answer:*'
+                       AND r.reply_to_message_id = m.reply_to_message_id)
                       OR (r.thread_id IS m.thread_id
                           AND julianday(r.timestamp) <= julianday(m.timestamp, ?))
                     ))
@@ -430,7 +431,7 @@ def classify(state):
     return answer["choice"], answer["confidence"]
 
 
-def helper_result(script, *args, chat):
+def helper_result(script, *args, chat, failure_hint=None):
     try:
         result = subprocess.run(
             [sys.executable, str(SKILLS_ROOT / script), *args],
@@ -440,9 +441,22 @@ def helper_result(script, *args, chat):
             check=True,
             timeout=5,
         )
-        return json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
+        payload = json.loads(result.stdout)
+    except subprocess.CalledProcessError as exc:
+        reason = f"exit status {exc.returncode}"
+    except subprocess.TimeoutExpired as exc:
+        reason = f"timed out after {exc.timeout:g} seconds"
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        reason = "invalid JSON output"
+    except OSError as exc:
+        reason = f"could not launch helper (errno {exc.errno})"
+    else:
+        if isinstance(payload, dict):
+            return payload
+        reason = "expected a JSON object"
+    if failure_hint is not None:
+        print(f"{script} failed ({reason}). {failure_hint}", file=sys.stderr)
+    return {}
 
 
 def owner_timezone(chat):
@@ -501,7 +515,15 @@ def owner_entry(conn, chat, candidate, zone):
         description = f"Сообщение <i>«{preview}»</i>" if preview else "Сообщение без текста"
 
     resolved = helper_result(
-        "query-history/scripts/resolve-telegram-link.py", "--", message_id, chat=chat
+        "query-history/scripts/resolve-telegram-link.py",
+        "--",
+        message_id,
+        chat=chat,
+        failure_hint=(
+            f"Omitted the link for message {message_id!r} in chat {chat!r}. "
+            "Check that NANOCLAW_DB points to a readable message store and rerun "
+            "the installed query-history helper for this message in this chat."
+        ),
     )
     url = resolved.get("url")
     if url and resolved.get("chat_jid") == chat and resolved.get("linked_button_card") == is_tap:

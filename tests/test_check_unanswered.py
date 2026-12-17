@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -245,6 +246,46 @@ def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
     ask.assert_not_called()
 
 
+def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(checker, monkeypatch):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(
+        conn,
+        "841",
+        chat_jid=chat,
+        sender="owner-id",
+        telegram_message_id="841",
+        content="Смета на ремонт",
+        timestamp="2025-01-02T11:00:00Z",
+    )
+    message(
+        conn,
+        "842",
+        chat_jid=chat,
+        sender="owner-id",
+        telegram_message_id="842",
+        reply_to_message_id="841",
+        content="Добавь доставку в смету",
+    )
+    message(
+        conn,
+        "843",
+        chat_jid=chat,
+        is_bot_message=1,
+        reply_to_message_id="841",
+        timestamp="2025-01-02T11:55:00Z",
+    )
+
+    payload, _ = module.check(conn, chat, NOW, {})
+    assert payload["wake_agent"] is True
+    assert "Добавь доставку в смету" in payload["data"]["owner_notice"]
+    assert "Смета на ремонт" not in payload["data"]["owner_notice"]
+    ask.assert_not_called()
+
+
 def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypatch):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
@@ -391,6 +432,37 @@ def test_failed_link_keeps_clipped_and_escaped_previews(checker, monkeypatch):
         + "…»</i>"
         + module.receipt_marker(chat, "unlinked"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("helper_outcome", "reason"),
+    [
+        (subprocess.CalledProcessError(1, "helper", stderr="raw helper stderr"), "exit status 1"),
+        (subprocess.TimeoutExpired("helper", 5), "timed out after 5 seconds"),
+        (subprocess.CompletedProcess("helper", 0, stdout="invalid"), "invalid JSON"),
+        (subprocess.CompletedProcess("helper", 0, stdout="[]"), "expected a JSON object"),
+    ],
+    ids=["nonzero", "timeout", "invalid-json", "wrong-json-type"],
+)
+def test_link_helper_failure_reports_one_diagnostic(
+    checker, monkeypatch, capsys, helper_outcome, reason
+):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    monkeypatch.setattr(module.subprocess, "run", Mock(side_effect=[helper_outcome]))
+    message(conn, "842", chat_jid=chat, sender="owner-id", telegram_message_id="842")
+
+    payload, _ = module.check(conn, chat, NOW, {})
+    assert payload["wake_agent"] is True
+    assert "AyeAye, what is 2 + 2?" in payload["data"]["owner_notice"]
+    assert "<a " not in payload["data"]["owner_notice"]
+    [diagnostic] = capsys.readouterr().err.splitlines()
+    assert "resolve-telegram-link.py" in diagnostic
+    assert "842" in diagnostic and chat in diagnostic
+    assert reason in diagnostic
+    assert "NANOCLAW_DB" in diagnostic
 
 
 def test_legacy_delivered_notice_still_counts_as_receipt(checker, monkeypatch):

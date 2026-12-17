@@ -54,7 +54,10 @@ It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
 For overdue inputs from the host-identified Main owner, the script bypasses Jev
-and old seen results. A linked bot reply excludes the input. Each sweep lists
+and old seen results. A later bot reply to the input or its parent card
+excludes the input, as does any later bot message in the same chat and topic
+within the 20-minute grace window. Messages without a topic match each other.
+Each sweep lists
 the oldest inputs that fit within the script-owned bounds (`owner_notice` and
 `MAX_OWNER_FLAGS`), with a count of any additional inputs.
 Each entry contains only its exact receipt header with the stored input ID and

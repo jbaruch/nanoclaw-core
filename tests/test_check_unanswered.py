@@ -152,7 +152,9 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     add_message("125", sender="owner-id")
     ids = ["125", *taps, "typed"]
     add_message("resolved", sender="owner-id", telegram_message_id="123")
-    add_message("answer", is_bot_message=1, reply_to_message_id="123")
+    add_message(
+        "answer", is_bot_message=1, reply_to_message_id="123", timestamp="2025-01-02T11:55:00Z"
+    )
     add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
 
     def sweep():
@@ -184,6 +186,109 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
             **receipt,
         )
     assert sweep() == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reply_to", ["owner-answer:26299", "26299", None], ids=["tap", "card", "unlinked"]
+)
+def test_main_tap_batch_is_handled_by_bot_result(checker, monkeypatch, reply_to):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    for card_id, second in enumerate((3, 10, 18, 24, 31, 40, 48), start=26299):
+        message(
+            conn,
+            f"owner-answer:{card_id}",
+            sender="owner-id",
+            reply_to_message_id=str(card_id),
+            timestamp=f"2025-01-02T11:06:{second:02}Z",
+        )
+    message(
+        conn,
+        "result",
+        is_bot_message=1,
+        reply_to_message_id=reply_to,
+        timestamp="2025-01-02T11:06:53Z",
+    )
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+@pytest.mark.parametrize("reply_to", ["owner-answer:26299", "26299"])
+def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(conn, "owner-answer:26299", sender="owner-id", reply_to_message_id="26299")
+    message(
+        conn,
+        "late-result",
+        is_from_me=1,
+        reply_to_message_id=reply_to,
+        timestamp="2025-01-02T11:55:00Z",
+    )
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    ask.assert_not_called()
+
+
+def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    mid = "owner-answer:26299"
+    message(conn, mid, sender="owner-id", reply_to_message_id="26299", thread_id="topic")
+    message(
+        conn,
+        "old-card-reply",
+        is_bot_message=1,
+        reply_to_message_id="26299",
+        thread_id="topic",
+        timestamp="2025-01-02T11:29:59Z",
+    )
+    message(
+        conn,
+        "old-tap-reply",
+        is_bot_message=1,
+        reply_to_message_id=mid,
+        thread_id="topic",
+        timestamp="2025-01-02T11:29:59Z",
+    )
+    message(conn, "other-topic", is_bot_message=1, timestamp="2025-01-02T11:31:00Z")
+    message(
+        conn,
+        "other-chat",
+        chat_jid="tg:-200",
+        is_bot_message=1,
+        thread_id="topic",
+        timestamp="2025-01-02T11:31:00Z",
+    )
+    message(
+        conn,
+        "late-unlinked",
+        is_bot_message=1,
+        thread_id="topic",
+        timestamp="2025-01-02T11:50:01Z",
+    )
+    payload, _ = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"] is True
+    notice = payload["data"]["owner_notice"]
+    assert notice == (
+        f"Unresolved owner inputs\nUnresolved owner message ({mid})\n• 2025-01-02T11:30:00.000Z"
+    )
+    message(
+        conn,
+        "notice",
+        content="[M] " + notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="26307",
+        timestamp=NOW.isoformat(),
+    )
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
     ask.assert_not_called()
 
 

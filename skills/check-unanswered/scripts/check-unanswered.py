@@ -125,8 +125,16 @@ def candidates(conn, chat, now):
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
                   AND (r.is_from_me = 1 OR r.is_bot_message = 1)
-                  AND (r.reply_to_message_id = m.id
-                       OR r.reply_to_message_id = m.telegram_message_id)
+                  AND (m.flag_header IS NULL OR julianday(r.timestamp) > julianday(m.timestamp))
+                  AND (
+                    r.reply_to_message_id = m.id
+                    OR r.reply_to_message_id = m.telegram_message_id
+                    OR (m.flag_header IS NOT NULL AND (
+                      r.reply_to_message_id = m.reply_to_message_id
+                      OR (r.thread_id IS m.thread_id
+                          AND julianday(r.timestamp) <= julianday(m.timestamp, ?))
+                    ))
+                  )
               )
               AND CASE WHEN m.flag_header IS NOT NULL THEN NOT EXISTS (
                 SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
@@ -172,6 +180,7 @@ def candidates(conn, chat, now):
                 chat,
                 (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
+                f"+{ANSWER_GRACE.total_seconds():g} seconds",
                 offset,
             ),
         ).fetchall()

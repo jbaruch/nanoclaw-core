@@ -55,7 +55,8 @@ requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
 For overdue inputs from the host-identified Main owner, the script bypasses Jev
 and old seen results. A linked bot reply excludes the input. Each sweep lists
-the oldest ten remaining inputs in one notice plus a count of additional inputs.
+the oldest inputs that fit within the script-owned bounds (`owner_notice` and
+`MAX_OWNER_FLAGS`), with a count of any additional inputs.
 A delivered receipt is a bot message in the same chat with a Telegram message
 ID and an exact `flag_header` line under `Unresolved owner inputs`, optionally
 prefixed with `[M] ` on the batch title. This covers standalone cadence notices

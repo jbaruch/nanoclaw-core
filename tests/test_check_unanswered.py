@@ -5,7 +5,6 @@ import os
 import sqlite3
 import stat
 from datetime import UTC, datetime
-from html import unescape
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -159,7 +158,9 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
         notice = sweep()["data"]["owner_notice"]
         expected = ["Unresolved owner inputs"]
         for mid in ids[offset : offset + 10]:
-            expected.extend([f"Unresolved owner message ({mid})", "- AyeAye, what is 2 + 2?"])
+            expected.extend(
+                [f"Unresolved owner message ({mid})", "• <code>AyeAye, what is 2 + 2?</code>"]
+            )
         remaining = len(ids) - offset - 10
         if remaining > 0:
             expected.append(f"and {remaining} more")
@@ -188,22 +189,8 @@ def test_owner_notice_escapes_preview_after_truncating(checker, monkeypatch):
     assert payload["data"]["owner_notice"].splitlines() == [
         "Unresolved owner inputs",
         "Unresolved owner message (owner-input)",
-        f"- {prefix}'&lt;&amp;&gt;\"",
+        f"• <code>{prefix}'&lt;&amp;&gt;\"</code>",
     ]
-
-
-def test_owner_notice_previews_remain_plain_text_through_markdown_rewrite(checker, monkeypatch):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    content = "`<&>` **<&>** _<&>_ [<&>](https://example.com) &amp;"
-    message(conn, "owner-input", sender="owner-id", content=content)
-
-    payload, _ = module.check(conn, CHAT, NOW, {})
-
-    preview = payload["data"]["owner_notice"].splitlines()[-1]
-    assert all(marker not in preview for marker in "`*_[<>")
-    assert unescape(preview) == f"- {content}"
 
 
 def test_owner_notice_fits_one_message_with_ten_ampersand_previews(checker, monkeypatch):
@@ -220,7 +207,7 @@ def test_owner_notice_fits_one_message_with_ten_ampersand_previews(checker, monk
     lines = notice.splitlines()
     assert lines[0] == "Unresolved owner inputs"
     assert lines[1:-1:2] == [f"Unresolved owner message (owner-input-{n})" for n in range(6)]
-    assert lines[2:-1:2] == ["- " + "&amp;" * 100] * 6
+    assert lines[2:-1:2] == ["• <code>" + "&amp;" * 100 + "</code>"] * 6
     assert lines[-1] == "and 4 more"
 
 

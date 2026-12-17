@@ -87,8 +87,6 @@ SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
 MAX_OWNER_FLAGS = 10
 MAX_OWNER_NOTICE_LENGTH = 3_500
-# Both the send hook and Telegram sanitizer recognize Markdown in outgoing text.
-PREVIEW_MARKDOWN_ENTITIES = str.maketrans({"`": "&#96;", "*": "&#42;", "_": "&#95;", "[": "&#91;"})
 CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
@@ -428,8 +426,10 @@ def check(conn, chat, now, seen):
             owner_count += 1
             if owner_count <= MAX_OWNER_FLAGS:
                 preview = " ".join((candidate["content"] or "").split())[:100]
-                preview = escape(preview, quote=False).translate(PREVIEW_MARKDOWN_ENTITIES)
-                flags.append(f"{header}\n- {preview}")
+                preview = escape(preview, quote=False)
+                # Split backtick runs before the sanitizer can interpret Markdown fences.
+                preview = preview.replace("``", "`</code><code>`")
+                flags.append(f"{header}\n• <code>{preview}</code>")
             continue
         if flags and not data:
             data["owner_notice"] = owner_notice(flags, owner_count)

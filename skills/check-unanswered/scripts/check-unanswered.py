@@ -98,6 +98,12 @@ CLASSIFY_BUDGET_SECONDS = 120
 # minutes. Leave its turn alone; a real drop is eligible within ~25 min
 # on the 5-minute cadence (nanoclaw-admin#1428).
 ANSWER_GRACE = timedelta(minutes=20)
+OWNER_NOTICE_HEADER = "Без ответа:"
+# Match the compact date format in nanoclaw-admin's morning-brief-cfp.py.
+RU_MONTH_ABBR = {
+    1: "янв", 2: "фев", 3: "мар", 4: "апр", 5: "май", 6: "июн",
+    7: "июл", 8: "авг", 9: "сен", 10: "окт", 11: "ноя", 12: "дек",
+}
 
 
 def encoded(value):
@@ -154,7 +160,9 @@ def candidates(conn, chat, now):
                   AND f.telegram_message_id IS NOT NULL
                   AND julianday(f.timestamp) >= julianday(m.timestamp)
                   AND (
-                    instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
+                    instr(f.content, '[M] ' || ? || char(10)) = 1
+                    OR instr(f.content, ? || char(10)) = 1
+                    OR instr(f.content, '[M] Unresolved owner inputs' || char(10)) = 1
                     OR instr(f.content, 'Unresolved owner inputs' || char(10)) = 1
                   )
                   AND (
@@ -198,6 +206,8 @@ def candidates(conn, chat, now):
                 (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
                 f"+{ANSWER_GRACE.total_seconds():g} seconds",
+                OWNER_NOTICE_HEADER,
+                OWNER_NOTICE_HEADER,
                 offset,
             ),
         ).fetchall()
@@ -477,41 +487,42 @@ def owner_entry(conn, chat, candidate, zone):
     instant = datetime.fromisoformat(candidate["timestamp"])
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
-    local_time = instant.astimezone(zone or timezone.utc).strftime("%b %d, %H:%M")
+    local = instant.astimezone(zone or timezone.utc)
+    local_time = f"{local.day} {RU_MONTH_ABBR[local.month]}, {local:%H:%M}"
     if zone is None:
         local_time += " UTC"
 
     if is_tap:
-        label = snippet(candidate["content"], 80) or "Button label unavailable"
-        card = snippet(card_text(conn, chat, candidate), 60) or "Card text unavailable"
-        description = f'Tapped <i>“{label}”</i> on <i>“{card}”</i>'
+        label = snippet(candidate["content"], 80) or "Подпись кнопки недоступна"
+        card = snippet(card_text(conn, chat, candidate), 60) or "Текст карточки недоступен"
+        description = f"Нажал <i>«{label}»</i> на карточке <i>«{card}»</i>"
     else:
         preview = snippet(candidate["content"], 80)
-        description = f'Message <i>“{preview}”</i>' if preview else "Message without text"
+        description = f"Сообщение <i>«{preview}»</i>" if preview else "Сообщение без текста"
 
     resolved = helper_result(
         "query-history/scripts/resolve-telegram-link.py", "--", message_id, chat=chat
     )
     url = resolved.get("url")
     if url and resolved.get("chat_jid") == chat and resolved.get("linked_button_card") == is_tap:
-        label = "Open card" if is_tap else "Open message"
+        label = "Открыть карточку" if is_tap else "Открыть сообщение"
         description += f' · <a href="{url}">{label}</a>'
     return f"• {local_time} · {description}" + receipt_marker(chat, message_id)
 
 
 def owner_notice(flags, total):
-    notice = "Unresolved owner inputs"
+    notice = OWNER_NOTICE_HEADER
     remaining = total
     for flag in flags:
         proposed = f"{notice}\n{flag}"
-        footer = f"\nand {remaining - 1} more" if remaining > 1 else ""
+        footer = f"\nи ещё {remaining - 1}" if remaining > 1 else ""
         # The host measures the notice in UTF-16 code units before sending.
         if len(("[M] " + proposed + footer).encode("utf-16-le")) // 2 > MAX_OWNER_NOTICE_LENGTH:
             break
         notice = proposed
         remaining -= 1
     if remaining:
-        notice += f"\nand {remaining} more"
+        notice += f"\nи ещё {remaining}"
     return notice
 
 

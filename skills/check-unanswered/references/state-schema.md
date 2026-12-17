@@ -54,10 +54,11 @@ It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
 For overdue inputs from the host-identified Main owner, the script bypasses Jev
-and old seen results. A later bot reply to the input or its parent card
-excludes the input. Later bot messages in the same chat and topic within the
-grace window also count as answers, except for owner notices recognized by the
-receipt matcher. Messages without a topic match each other.
+and old seen results. A later bot reply to the input excludes it. For
+`owner-answer:*` card taps, a later bot reply to the parent card or a later bot
+message in the same chat and topic within the grace window also counts as an
+answer. For the grace-window rule, messages without a topic match each other,
+and owner notices recognized by the receipt matcher do not count as answers.
 Each sweep lists
 the oldest inputs that fit within the script-owned bounds (`owner_notice` and
 `MAX_OWNER_FLAGS`), with a count of any additional inputs.

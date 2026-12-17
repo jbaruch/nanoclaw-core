@@ -154,9 +154,8 @@ def candidates(conn, chat, now):
                   AND (
                     r.reply_to_message_id = m.id
                     OR r.reply_to_message_id = m.telegram_message_id
-                    OR (m.is_owner AND (
-                      (m.id GLOB 'owner-answer:*'
-                       AND r.reply_to_message_id = m.reply_to_message_id)
+                    OR (m.is_owner AND m.id GLOB 'owner-answer:*' AND (
+                      r.reply_to_message_id = m.reply_to_message_id
                       OR (r.thread_id IS m.thread_id
                           AND julianday(r.timestamp) <= julianday(m.timestamp, ?)
                           AND NOT is_owner_notice(r.content))
@@ -461,7 +460,14 @@ def helper_result(script, *args, chat, failure_hint=None):
 
 
 def owner_timezone(chat):
-    result = helper_result("current-tz/scripts/read-current-tz.py", chat=chat)
+    result = helper_result(
+        "current-tz/scripts/read-current-tz.py",
+        chat=chat,
+        failure_hint=(
+            "Using UTC for owner notices. Verify the installed current-tz helper and "
+            "check that /workspace/store/messages.db is readable and contains tz_state."
+        ),
+    )
     if result.get("available") is True:
         try:
             return ZoneInfo(result["tz"])

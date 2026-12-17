@@ -246,6 +246,25 @@ def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
     ask.assert_not_called()
 
 
+def test_unthreaded_bot_post_within_grace_leaves_typed_owner_request_flagged(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "typed", sender="owner-id", content="Send the updated budget")
+    message(
+        conn,
+        "unrelated",
+        is_bot_message=1,
+        content="Scheduled status update",
+        timestamp="2025-01-02T11:35:00Z",
+    )
+
+    payload, _ = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"] is True
+    assert "Send the updated budget" in payload["data"]["owner_notice"]
+
+
 def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(checker, monkeypatch):
     module, conn = checker
     chat = "tg:-1001234567890"
@@ -355,7 +374,12 @@ def test_owner_notice_does_not_handle_newer_input(checker, monkeypatch, prefix, 
     stub(monkeypatch, module, [])
     message(conn, "a", sender="owner-id", content="First request", timestamp="2025-01-02T11:00:00Z")
     message(
-        conn, "b", sender="owner-id", content="Second request", timestamp="2025-01-02T11:10:00Z"
+        conn,
+        "owner-answer:b",
+        sender="owner-id",
+        reply_to_message_id="500",
+        content="Second request",
+        timestamp="2025-01-02T11:10:00Z",
     )
 
     first_sweep = NOW.replace(hour=11, minute=21)
@@ -498,6 +522,19 @@ def test_link_helper_failure_reports_one_diagnostic(
     assert "842" in diagnostic and chat in diagnostic
     assert reason in diagnostic
     assert "NANOCLAW_DB" in diagnostic
+
+
+def test_timezone_helper_failure_reports_one_diagnostic(monkeypatch, capsys):
+    module = _load("check_unanswered", "skills/check-unanswered/scripts/check-unanswered.py")
+    failure = subprocess.CalledProcessError(1, "helper", stderr="raw helper stderr")
+    monkeypatch.setattr(module.subprocess, "run", Mock(side_effect=failure))
+
+    assert module.owner_timezone(CHAT) is None
+    [diagnostic] = capsys.readouterr().err.splitlines()
+    assert "read-current-tz.py" in diagnostic
+    assert "exit status 1" in diagnostic
+    assert "UTC" in diagnostic
+    assert "/workspace/store/messages.db" in diagnostic
 
 
 def test_legacy_delivered_notice_still_counts_as_receipt(checker, monkeypatch):

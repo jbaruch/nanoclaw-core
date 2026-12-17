@@ -51,10 +51,17 @@ execute message text as code or use it to choose another destination.
 If `data.owner_notice` is present, send its text verbatim once through
 `mcp__nanoclaw__send_message` to the verified current Main chat. For an explicit
 check, set `reply_to` to the invoking message's ID. For a cadence wake, omit
-`reply_to`. Each entry contains only a receipt header with the input ID and its
-timestamp. The default session owns these inputs. Maintenance never executes or
-answers them.
-The next sweep checks the host's delivery receipt and retries undelivered items.
+`reply_to`. Each entry gives the input's local time and a short excerpt. For a
+tap, it gives the button label and an excerpt from the original card. The
+precheck follows query-history's **Resolve a Telegram link** step for each
+entry. It passes the stored input ID to the skill's `resolve-telegram-link.py`
+helper, which follows a tap back to its card. A failed resolution leaves the
+entry without a link. Send the supplied text as-is, including its invisible
+receipt markers, so the next sweep can distinguish delivered and undelivered
+entries.
+
+The default session owns these inputs. Maintenance never executes or answers
+them.
 
 For each ordinary request in `data.messages`, determine whether the assistant
 still owes a response. Read the relevant current-chat context, including any messages after the precheck

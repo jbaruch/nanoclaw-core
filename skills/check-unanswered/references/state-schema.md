@@ -49,7 +49,7 @@ The existing runtime owns and initializes `messages` inline in
 by `addColumnIfMissing`, and the `telegram_message_id` inline upgrade backfills
 inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `sender`, `sender_name`, `content`, `timestamp`, `is_from_me`, `is_bot_message`, `thread_id`,
-`reply_to_message_id`, and `telegram_message_id`.
+`reply_to_message_id`, `reply_to_message_content`, and `telegram_message_id`.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
@@ -60,15 +60,21 @@ within the 20-minute grace window. Messages without a topic match each other.
 Each sweep lists
 the oldest inputs that fit within the script-owned bounds (`owner_notice` and
 `MAX_OWNER_FLAGS`), with a count of any additional inputs.
-Each entry contains only its exact receipt header with the stored input ID and
-the stored timestamp.
+Entries show the input time in the operator's current zone from the
+`current-tz` helper, with an explicit UTC date and time if the helper has no
+usable zone. They include a typed excerpt or the tapped label and card excerpt.
+Link resolution uses query-history's link helper and leaves failed lookups
+unlinked.
+
+Each entry ends with an invisible fingerprint of the chat and stored input ID.
 A delivered receipt is a bot message in the same chat with a Telegram message
-ID and an exact `flag_header` line under `Unresolved owner inputs`, optionally
-prefixed with `[M] ` on the batch title. This covers standalone cadence notices
-and notices threaded to explicit check requests. The receipt itself records
-which inputs were flagged. No flag state is written on selection. The seen file
-retains the version 2 shape from main. Rewriting
-the file drops any obsolete `offered` field from earlier PR builds.
+ID and that fingerprint at the end of a line under `Unresolved owner inputs`.
+The host stores the submitted text, including the fingerprint, and may prefix
+the title with `[M] `. The matcher also accepts the exact per-input header from
+previously delivered notices. This covers standalone cadence notices and notices
+threaded to explicit check requests. No flag state is written on selection.
+The seen file retains the version 2 shape from main. Rewriting the file drops
+any obsolete `offered` field from earlier PR builds.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.
 Untrusted groups receive the host's current-chat filtered snapshot from

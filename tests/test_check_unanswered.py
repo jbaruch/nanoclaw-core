@@ -7,6 +7,7 @@ import stat
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -26,7 +27,7 @@ def checker(tmp_path, monkeypatch):
         CREATE TABLE messages (
             id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
             is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0, thread_id TEXT,
-            reply_to_message_id TEXT, telegram_message_id TEXT,
+            reply_to_message_id TEXT, reply_to_message_content TEXT, telegram_message_id TEXT,
             PRIMARY KEY(id, chat_jid)
         );
         CREATE TABLE reactions (
@@ -37,7 +38,12 @@ def checker(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCLAW_CHAT_JID", CHAT)
     monkeypatch.setenv("ASSISTANT_NAME", "AyeAye")
     monkeypatch.setattr(module, "STATE_PATH", tmp_path / "state" / "seen.json")
-    monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda tz: NOW))
+    monkeypatch.setattr(
+        module,
+        "datetime",
+        SimpleNamespace(now=lambda tz: NOW, fromisoformat=datetime.fromisoformat),
+    )
+    monkeypatch.setattr(module, "owner_timezone", lambda chat: ZoneInfo("America/Chicago"))
     yield module, conn
     conn.close()
 
@@ -168,12 +174,17 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
         notice = sweep()["data"]["owner_notice"]
         expected = ["Unresolved owner inputs"]
         for mid in ids[offset : offset + 10]:
-            expected.extend(
-                [
-                    f"Unresolved owner message ({mid})",
-                    "• 2025-01-02T11:30:00.000Z",
-                ]
-            )
+            marker = module.receipt_marker(chat, mid)
+            if mid in taps:
+                line = (
+                    "• Jan 02, 05:30 · Tapped <i>“AyeAye, what is 2 + 2?”</i>"
+                    " on <i>“Card text unavailable”</i>"
+                )
+            else:
+                line = "• Jan 02, 05:30 · Message <i>“AyeAye, what is 2 + 2?”</i>"
+                if mid == "typed":
+                    line += ' · <a href="https://t.me/c/1234567890/124">Open message</a>'
+            expected.append(line + marker)
         remaining = len(ids) - offset - 10
         if remaining > 0:
             expected.append(f"and {remaining} more")
@@ -277,7 +288,9 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     assert payload["wake_agent"] is True
     notice = payload["data"]["owner_notice"]
     assert notice == (
-        f"Unresolved owner inputs\nUnresolved owner message ({mid})\n• 2025-01-02T11:30:00.000Z"
+        "Unresolved owner inputs\n"
+        "• Jan 02, 05:30 · Tapped <i>“AyeAye, what is 2 + 2?”</i>"
+        " on <i>“Card text unavailable”</i>" + module.receipt_marker(CHAT, mid)
     )
     message(
         conn,
@@ -292,11 +305,117 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     ask.assert_not_called()
 
 
+def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(
+        conn,
+        "typed",
+        chat_jid=chat,
+        sender="owner-id",
+        telegram_message_id="842",
+        thread_id="17",
+        content='Please send the "R&D" budget for items < $500?',
+    )
+    message(
+        conn,
+        "card",
+        chat_jid=chat,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="841",
+        thread_id="17",
+        timestamp="2025-01-02T11:25:00Z",
+        content="<b>Renewal reminder</b> for the workshop &amp; studio insurance.",
+    )
+    message(
+        conn,
+        "owner-answer:tap",
+        chat_jid=chat,
+        sender="owner-id",
+        reply_to_message_id="841",
+        thread_id="17",
+        timestamp="2025-01-02T11:33:00Z",
+        content="Remind me tomorrow",
+    )
+    notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "Unresolved owner inputs",
+        '• Jan 02, 05:30 · Message <i>“Please send the "R&amp;D" budget for items &lt; $500?”</i>'
+        ' · <a href="https://t.me/c/1234567890/17/842">Open message</a>'
+        + module.receipt_marker(chat, "typed"),
+        "• Jan 02, 05:33 · Tapped <i>“Remind me tomorrow”</i>"
+        " on <i>“Renewal reminder for the workshop &amp; studio insurance.”</i>"
+        ' · <a href="https://t.me/c/1234567890/17/841">Open card</a>'
+        + module.receipt_marker(chat, "owner-answer:tap"),
+    ]
+    ask.assert_not_called()
+
+
+def test_failed_link_keeps_clipped_and_escaped_previews(checker, monkeypatch):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(
+        conn,
+        "unlinked",
+        chat_jid=chat,
+        sender="owner-id",
+        content="It's <review> & " + "x" * 100,
+    )
+    message(
+        conn,
+        "owner-answer:missing",
+        chat_jid=chat,
+        sender="owner-id",
+        content='"Yes" & go > back',
+        reply_to_message_id="missing",
+        reply_to_message_content="<b>Card</b> " + "y" * 100,
+    )
+    notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "Unresolved owner inputs",
+        '• Jan 02, 05:30 · Tapped <i>“"Yes" &amp; go &gt; back”</i>'
+        + " on <i>“Card "
+        + "y" * 55
+        + "…”</i>"
+        + module.receipt_marker(chat, "owner-answer:missing"),
+        "• Jan 02, 05:30 · Message <i>“It's &lt;review&gt; &amp; "
+        + "x" * 64
+        + "…”</i>"
+        + module.receipt_marker(chat, "unlinked"),
+    ]
+
+
+def test_legacy_delivered_notice_still_counts_as_receipt(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    ask = stub(monkeypatch, module, [])
+    message(conn, "old-input", sender="owner-id")
+    message(
+        conn,
+        "legacy-notice",
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="501",
+        timestamp=NOW.isoformat(),
+        content="Unresolved owner inputs\nUnresolved owner message (old-input)\n• older time",
+    )
+    assert module.check(conn, CHAT, NOW, {}) == ({"wake_agent": False, "data": {}}, {})
+    ask.assert_not_called()
+
+
 def test_owner_notice_reserves_room_for_the_remaining_count(checker):
     module, _ = checker
-    entry = "Unresolved owner message (" + "1" * 1103 + ")\n• 2025-01-02T11:30:00.000Z"
+    entry = "• Jan 02, 05:30 · Message " + "📦" * 564
     notice = module.owner_notice([entry] * 3, 4)
-    assert len(notice.encode("utf-16-le")) // 2 <= 3500
+    assert len(("[M] " + notice).encode("utf-16-le")) // 2 <= 3500
     assert notice == f"Unresolved owner inputs\n{entry}\n{entry}\nand 2 more"
 
 
@@ -312,7 +431,7 @@ def test_other_inputs_keep_the_ordinary_classification(checker, monkeypatch, mai
     assert payload["wake_agent"] is True
     [candidate] = payload["data"]["messages"]
     assert candidate["id"] == mid
-    assert "flag_header" not in candidate
+    assert "is_owner" not in candidate
     assert seen == {mid: "unanswered"}
     ask.assert_called_once()
 

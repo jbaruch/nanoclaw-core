@@ -55,7 +55,10 @@ requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
 For overdue inputs from the host-identified Main owner, the script bypasses Jev
 and old seen results. It offers up to three inputs per sweep across typed
-messages and taps, oldest first. A delivered receipt is a standalone bot
+messages and taps, oldest first, skipping inputs offered within the past hour.
+The optional `offered` field maps Main owner input IDs to their last offer time
+in Unix seconds. Expired entries are dropped on the next sweep.
+A delivered receipt is a standalone bot
 message in the same chat with a Telegram message ID and an exact
 `flag_header` line under `Unresolved owner inputs`, optionally after `[M] `
 on the batch title. Existing receipts under `[M] Unresolved owner taps` and

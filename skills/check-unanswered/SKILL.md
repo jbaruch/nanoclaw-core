@@ -65,7 +65,8 @@ If `content` is absent:
 ### Main owner inputs with a `flag_header`
 
 Review the supplied inputs together before answering any ordinary requests. The
-precheck offers at most three, oldest first. Read the parent message for a
+precheck offers at most three, oldest first, skipping inputs it offered within
+the past hour. Read the parent message for a
 typed reply or the original card for a tap. Check for a matching result in
 linked replies and later unthreaded messages, and for any owner cancellation.
 A reaction, an acknowledgement, or a promise does not resolve the input.
@@ -85,7 +86,7 @@ send the message once through `mcp__nanoclaw__send_message` to the current
 main chat without `reply_to`. Record any newly confirmed resolutions after
 the send or skip. The default session owns all Main owner inputs. Do not execute
 or answer them. The host's stored delivery is the receipt. If delivery fails,
-leave the inputs for the next sweep.
+leave the inputs for a later sweep after the cooldown.
 
 ### Other requests
 

@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import stat
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -215,6 +215,27 @@ def test_owner_flag_batch_advances_after_resolution_and_combined_delivery(
     )
     assert [row["id"] for row in offered()] == ids[3:]
     ask.assert_not_called()
+
+
+def test_uncertain_owner_taps_leave_room_for_the_next_tap(checker, monkeypatch, capsys):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    ids = [f"owner-answer:{n}" for n in range(4)]
+    for mid in ids:
+        message(conn, mid, sender="owner-id", reply_to_message_id="missing-card")
+
+    def sweep(now):
+        monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda tz: now))
+        assert module.main() == 0
+        payload = json.loads(capsys.readouterr().out)
+        return [row["id"] for row in payload["data"]["messages"]]
+
+    assert sweep(NOW) == ids[:3]
+    # No resolution or delivery receipt was recorded for the uncertain inputs.
+    assert sweep(NOW + timedelta(minutes=5)) == ids[3:]
+    assert sweep(NOW + timedelta(hours=1)) == ids[:3]
 
 
 def test_owner_resolution_rejects_other_chat_and_sender(checker, monkeypatch):

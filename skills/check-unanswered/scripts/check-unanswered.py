@@ -86,6 +86,7 @@ STATE_VERSION = 2
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
 MAX_OWNER_FLAGS = 3
+OWNER_OFFER_COOLDOWN = timedelta(hours=1)
 CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
@@ -408,7 +409,9 @@ def classify(state):
     return answer["choice"], answer["confidence"]
 
 
-def check(conn, chat, now, seen):
+def check(conn, chat, now, seen, recent_offers: dict[str, int] | None = None):
+    if recent_offers is None:
+        recent_offers = {}
     deadline = time.monotonic() + CLASSIFY_BUDGET_SECONDS
     budget_reported = False
     drops, current = [], {}
@@ -418,10 +421,11 @@ def check(conn, chat, now, seen):
     is_main = {"1": True, "0": False}.get(main_flag or "")
     for candidate in candidates(conn, chat, now):
         flag_header = candidate["flag_header"]
-        # Retry owner inputs until review confirms resolution or the host stores a flag.
+        # Retry owner inputs after the cooldown if still unresolved and unflagged.
         # Other candidates are reviewed once while eligible.
         if flag_header and (
             owner_flag_count >= MAX_OWNER_FLAGS
+            or candidate["id"] in recent_offers
             or resolved_marker(chat, candidate["id"]).is_file()
         ):
             continue
@@ -487,7 +491,9 @@ def check(conn, chat, now, seen):
                 # Unrecorded, so the next run classifies and offers it.
                 continue
             drops.append(message)
-            owner_flag_count += bool(flag_header)
+            if flag_header:
+                owner_flag_count += 1
+                recent_offers[candidate["id"]] = int(now.timestamp())
         if not flag_header:
             current[candidate["id"]] = choice
     data = {"chat_jid": chat, "messages": drops} if drops else {}
@@ -537,6 +543,7 @@ def main(args: Sequence[str] = ()):
                 marker.touch(mode=0o600, exist_ok=True)
             return 0
         seen = {}
+        offered = {}
         if STATE_PATH.exists():
             saved = json.loads(STATE_PATH.read_text())
             if (
@@ -554,12 +561,19 @@ def main(args: Sequence[str] = ()):
                     "Invalid seen-state; inspect /workspace/state/check-unanswered/seen.json"
                 )
             seen = saved["seen"]
+            offered = saved.get("offered", {})
+            if not isinstance(offered, dict) or not all(
+                type(timestamp) is int for timestamp in offered.values()
+            ):
+                raise ValueError("Invalid owner offer timestamps")
         db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
         conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         now = datetime.now(timezone.utc)
+        cutoff = int((now - OWNER_OFFER_COOLDOWN).timestamp())
+        recent_offers = {mid: timestamp for mid, timestamp in offered.items() if timestamp > cutoff}
         try:
-            payload, seen = check(conn, chat, now, seen)
+            payload, seen = check(conn, chat, now, seen, recent_offers)
         finally:
             conn.close()
         for marker in (STATE_PATH.parent / "resolved-taps").glob("*"):
@@ -570,10 +584,13 @@ def main(args: Sequence[str] = ()):
                 pass
         STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         STATE_PATH.parent.chmod(0o700)
+        saved = {"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}
+        if recent_offers:
+            saved["offered"] = recent_offers
         with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
             temporary = Path(out.name)
             try:
-                out.write(encoded({"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}))
+                out.write(encoded(saved))
                 out.flush()
                 os.fsync(out.fileno())
                 os.replace(temporary, STATE_PATH)

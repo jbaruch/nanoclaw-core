@@ -12,13 +12,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from functools import cache
-from html import escape
 from itertools import chain, groupby, islice
 from pathlib import Path
 
@@ -87,6 +87,8 @@ SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
 MAX_OWNER_FLAGS = 10
 MAX_OWNER_NOTICE_LENGTH = 3_500
+TELEGRAM_SUPERGROUP = re.compile(r"tg:-100([1-9][0-9]*)")
+TELEGRAM_MESSAGE_ID = re.compile(r"[1-9][0-9]*")
 CANDIDATE_LOOKBACK = timedelta(hours=24)
 # The budget plus one 20 s request stays under the host's 300 s maintenance-container kill.
 CLASSIFY_BUDGET_SECONDS = 120
@@ -121,7 +123,8 @@ def candidates(conn, chat, now):
                 AND julianday(timestamp) > julianday(?)
                 AND julianday(timestamp) < julianday(?)
             )
-            SELECT m.id, m.sender_name, m.content, m.timestamp, m.flag_header
+            SELECT m.id, m.sender_name, m.content, m.timestamp, m.flag_header,
+                   m.telegram_message_id, m.thread_id
             FROM inbound m
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
@@ -395,13 +398,27 @@ def classify(state):
     return answer["choice"], answer["confidence"]
 
 
+def owner_notice_entry(chat, candidate):
+    entry = f"{candidate['flag_header']}\n• {candidate['timestamp']}"
+    group = TELEGRAM_SUPERGROUP.fullmatch(chat)
+    # Older inbound rows may carry the native ID only in the storage ID.
+    message_id = candidate["telegram_message_id"] or candidate["id"]
+    if group and TELEGRAM_MESSAGE_ID.fullmatch(message_id):
+        thread = candidate["thread_id"]
+        topic = ""
+        if thread and thread != "1" and TELEGRAM_MESSAGE_ID.fullmatch(thread):
+            topic = f"{thread}/"
+        entry += f' · <a href="https://t.me/c/{group[1]}/{topic}{message_id}">Original message</a>'
+    return entry
+
+
 def owner_notice(flags, total):
     notice = "Unresolved owner inputs"
     remaining = total
     for flag in flags:
         proposed = f"{notice}\n{flag}"
         footer = f"\nand {remaining - 1} more" if remaining > 1 else ""
-        # The host measures the escaped text in UTF-16 code units before sending.
+        # The host measures the notice in UTF-16 code units before sending.
         if len((proposed + footer).encode("utf-16-le")) // 2 > MAX_OWNER_NOTICE_LENGTH:
             break
         notice = proposed
@@ -422,14 +439,10 @@ def check(conn, chat, now, seen):
     owner_count = 0
     data = {}
     for candidate in candidates(conn, chat, now):
-        if header := candidate["flag_header"]:
+        if candidate["flag_header"]:
             owner_count += 1
             if owner_count <= MAX_OWNER_FLAGS:
-                preview = " ".join((candidate["content"] or "").split())[:100]
-                preview = escape(preview, quote=False)
-                # Split backtick runs before the sanitizer can interpret Markdown fences.
-                preview = preview.replace("``", "`</code><code>`")
-                flags.append(f"{header}\n• <code>{preview}</code>")
+                flags.append(owner_notice_entry(chat, candidate))
             continue
         if flags and not data:
             data["owner_notice"] = owner_notice(flags, owner_count)
@@ -472,8 +485,7 @@ def check(conn, chat, now, seen):
             or ACTIONS.get(choice) == "claude"
             or (choice == "addressed_inline" and sampled(chat, candidate["id"]))
         ):
-            message = dict(candidate)
-            del message["flag_header"]
+            message = {key: candidate[key] for key in ("id", "sender_name", "content", "timestamp")}
             # Reserve the truncation marker and stdout newline before adding
             # a message. An individually oversized drop travels by ID so the
             # answering skill can read the original without blocking later drops.

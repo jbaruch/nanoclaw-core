@@ -57,6 +57,11 @@ For overdue inputs from the host-identified Main owner, the script bypasses Jev
 and old seen results. A linked bot reply excludes the input. Each sweep lists
 the oldest inputs that fit within the script-owned bounds (`owner_notice` and
 `MAX_OWNER_FLAGS`), with a count of any additional inputs.
+Each entry contains its exact receipt header with the stored input ID, the
+stored timestamp, and an original-message link when the stored IDs support one.
+The link uses the current Telegram supergroup ID and the input's native
+message ID, with a numeric storage ID as a fallback for older rows. Synthetic
+taps without a native message ID appear with just the header and timestamp.
 A delivered receipt is a bot message in the same chat with a Telegram message
 ID and an exact `flag_header` line under `Unresolved owner inputs`, optionally
 prefixed with `[M] ` on the batch title. This covers standalone cadence notices

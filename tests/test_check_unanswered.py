@@ -137,36 +137,50 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
 @pytest.mark.parametrize("reply_to", [None, "explicit-check"])
 def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch, reply_to):
     module, conn = checker
+    chat = "tg:-1001234567890"
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     ask = stub(monkeypatch, module, [])
-    ids = [f"owner-answer:{n:02}" for n in range(40)] + ["typed"]
-    for mid in ids:
-        message(conn, mid, sender="owner-id", reply_to_message_id="missing-card")
-    message(conn, "resolved", sender="owner-id", telegram_message_id="123")
-    message(conn, "answer", is_bot_message=1, reply_to_message_id="123")
-    message(conn, "fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
+
+    def add_message(mid, **fields):
+        message(conn, mid, chat_jid=chat, **fields)
+
+    taps = [f"owner-answer:{n:02}" for n in range(40)]
+    for mid in taps:
+        add_message(mid, sender="owner-id", reply_to_message_id="missing-card")
+    add_message("typed", sender="owner-id", telegram_message_id="124", thread_id="15")
+    add_message("125", sender="owner-id", thread_id="1")
+    ids = ["125", *taps, "typed"]
+    links = {
+        "125": ' · <a href="https://t.me/c/1234567890/125">Original message</a>',
+        "typed": ' · <a href="https://t.me/c/1234567890/15/124">Original message</a>',
+    }
+    add_message("resolved", sender="owner-id", telegram_message_id="123")
+    add_message("answer", is_bot_message=1, reply_to_message_id="123")
+    add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
 
     def sweep():
-        return module.check(conn, CHAT, NOW, {})[0]
+        return module.check(conn, chat, NOW, {})[0]
 
     first = sweep()
     receipt = dict(is_from_me=1, is_bot_message=1, timestamp=NOW.isoformat())
-    message(conn, "pending", content=first["data"]["owner_notice"], **receipt)
+    add_message("pending", content=first["data"]["owner_notice"], **receipt)
     assert sweep() == first
     for offset in range(0, len(ids), 10):
         notice = sweep()["data"]["owner_notice"]
         expected = ["Unresolved owner inputs"]
         for mid in ids[offset : offset + 10]:
             expected.extend(
-                [f"Unresolved owner message ({mid})", "• <code>AyeAye, what is 2 + 2?</code>"]
+                [
+                    f"Unresolved owner message ({mid})",
+                    "• 2025-01-02T11:30:00.000Z" + links.get(mid, ""),
+                ]
             )
         remaining = len(ids) - offset - 10
         if remaining > 0:
             expected.append(f"and {remaining} more")
         assert notice.splitlines() == expected
-        message(
-            conn,
+        add_message(
             f"flag-{offset}",
             content="[M] " + notice,
             telegram_message_id=str(offset + 200),
@@ -177,38 +191,12 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     ask.assert_not_called()
 
 
-def test_owner_notice_escapes_preview_after_truncating(checker, monkeypatch):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    prefix = "x" * 95
-    message(conn, "owner-input", sender="owner-id", content=prefix + "'<&>\" omitted")
-
-    payload, _ = module.check(conn, CHAT, NOW, {})
-
-    assert payload["data"]["owner_notice"].splitlines() == [
-        "Unresolved owner inputs",
-        "Unresolved owner message (owner-input)",
-        f"• <code>{prefix}'&lt;&amp;&gt;\"</code>",
-    ]
-
-
-def test_owner_notice_fits_one_message_with_ten_ampersand_previews(checker, monkeypatch):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    for index in range(10):
-        message(conn, f"owner-input-{index}", sender="owner-id", content="&" * 100)
-
-    payload, _ = module.check(conn, CHAT, NOW, {})
-
-    notice = payload["data"]["owner_notice"]
+def test_owner_notice_reserves_room_for_the_remaining_count(checker):
+    module, _ = checker
+    entry = "Unresolved owner message (" + "1" * 1103 + ")\n• 2025-01-02T11:30:00.000Z"
+    notice = module.owner_notice([entry] * 3, 4)
     assert len(notice.encode("utf-16-le")) // 2 <= 3500
-    lines = notice.splitlines()
-    assert lines[0] == "Unresolved owner inputs"
-    assert lines[1:-1:2] == [f"Unresolved owner message (owner-input-{n})" for n in range(6)]
-    assert lines[2:-1:2] == ["• <code>" + "&amp;" * 100 + "</code>"] * 6
-    assert lines[-1] == "and 4 more"
+    assert notice == f"Unresolved owner inputs\n{entry}\n{entry}\nand 2 more"
 
 
 @pytest.mark.parametrize("mid", ["owner-answer:a", "10"])

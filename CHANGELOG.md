@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.192 — 2026-12-17
+
+- fix(check-unanswered): flag missed owner taps instead of answering them (#171)
+
 ## 0.1.191 — 2026-12-16
 
 - chore: commit the Tessl-managed AGENTS.md and CLAUDE.md stubs (#170)

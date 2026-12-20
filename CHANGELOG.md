@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.195 — 2026-12-20
+
+- fix(check-unanswered): treat any reply within 20 minutes as handled (#174)
+
 ## 0.1.194 — 2026-12-20
 
 - fix(rules): let a cadence skip SOUL.md when it declares soul: false (#175)

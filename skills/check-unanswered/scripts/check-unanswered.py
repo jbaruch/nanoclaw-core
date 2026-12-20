@@ -516,10 +516,18 @@ def owner_entry(conn, chat, candidate, zone):
         if text.startswith('[Quoted: "'):
             # The quote has no separate field. Anchor its end to the reply prefix when present.
             _, boundary, body = text.partition('"]\n' + reply_prefix)
-            if boundary:
-                text = body
+            unwrapped = body if boundary else text
         else:
-            text = text.removeprefix(reply_prefix)
+            unwrapped = text.removeprefix(reply_prefix)
+        if unwrapped == text:
+            # The host can rewrite message links in the wrapper after capturing the metadata.
+            unwrapped = re.sub(
+                r'^\s*(?:\[(?:Replying to [^\n]+?:|Quoted:) ".*?"\]\s*)+',
+                "",
+                text,
+                flags=re.S,
+            )
+        text = unwrapped
         image = re.match(r"\[Image(?:(?:: | - )[^\]\n]+)?\]\s*", text)
         if image:
             text = text[image.end():] or "🖼"

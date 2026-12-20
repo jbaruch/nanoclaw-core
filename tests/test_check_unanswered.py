@@ -610,6 +610,32 @@ def test_owner_notice_shows_cancellation_after_nested_reply(checker, monkeypatch
     ]
 
 
+@pytest.mark.parametrize("quoted", [False, True], ids=["reply", "quoted-reply"])
+def test_owner_notice_shows_cancellation_after_parent_link_rewrite(checker, monkeypatch, quoted):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    stored_parent = "Use the supplier quote from [Message: not found] and order the replacement."
+    quote = f'[Quoted: "{stored_parent}"]\n' if quoted else ""
+    message(
+        conn,
+        "cancel",
+        sender="owner",
+        content=f'{quote}[Replying to AyeAye: "{stored_parent}"]\nCancel that order.',
+        reply_to_message_id="order",
+        reply_to_message_content=stored_parent.replace(
+            "[Message: not found]", "https://t.me/c/1234567890/42"
+        ),
+        reply_to_sender_name="AyeAye",
+    )
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        "• 02.01 05:30 · «Cancel that order.»" + module.receipt_marker(CHAT, "cancel"),
+    ]
+
+
 @pytest.mark.parametrize(
     ("caption", "excerpt"), [(" Compare this invoice.", "Compare this invoice."), ("", "🖼")]
 )

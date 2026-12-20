@@ -87,6 +87,8 @@ def stub(monkeypatch, module, choices):
         (["unsure"], "0", ["0"]),
         (["deny", "allow", "deny", None], "0", ["1", "3"]),
         (["deny"], "1", ["0"]),
+        (["deny"], "", ["0"]),
+        (["deny"], "yes", ["0"]),
     ],
 )
 def test_gate_verdict_filters_wake_candidates(checker, monkeypatch, verdicts, is_main, expected):

@@ -137,7 +137,7 @@ def candidates(conn, chat, now):
     raw_text = "m.raw_text" if "raw_text" in columns else "NULL AS raw_text"
     gate_filter = (
         "AND gate_verdict IS NOT 'deny'"
-        if "gate_verdict" in columns and os.environ.get("NANOCLAW_IS_MAIN") != "1"
+        if "gate_verdict" in columns and os.environ.get("NANOCLAW_IS_MAIN") == "0"
         else ""
     )
     offset = 0

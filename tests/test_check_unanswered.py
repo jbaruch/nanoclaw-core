@@ -621,6 +621,7 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         ("Order it.", None, "Order it."),
         ("[Image: /workspace/group/images/map.jpg]", None, "🖼"),
         ("[Image - download failed] Compare this.", None, "Compare this."),
+        ('[Replying to AyeAye: "' + "long old card " * 10 + '"]\nCancel it.', None, "↩️"),
     ],
     ids=[
         "reply",
@@ -631,6 +632,7 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         "null-raw-text",
         "captionless-image",
         "old-row-caption",
+        "old-row-wrapper",
     ],
 )
 def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, raw_text, excerpt):
@@ -644,6 +646,17 @@ def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, raw_text,
         "⏳",
         f"• 02.01 05:30 · «{excerpt}»" + module.receipt_marker(CHAT, "request"),
     ]
+
+
+def test_owner_notice_reads_schema_without_raw_text(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    conn.execute("ALTER TABLE messages DROP COLUMN raw_text")
+    message(conn, "request", sender="owner", content="Order it.")
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines()[1].startswith("• 02.01 05:30 · «Order it.»")
 
 
 @pytest.mark.parametrize("zone", ["America/Chicago", "invalid-zone"])

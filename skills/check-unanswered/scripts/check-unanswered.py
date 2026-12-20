@@ -132,10 +132,13 @@ def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
     conn.create_function("owner_receipt_marker", 2, receipt_marker, deterministic=True)
     conn.create_function("is_owner_notice", 1, is_owner_notice, deterministic=True)
+    # raw_text arrives with host migration 044; accept the older schema during rollout.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+    raw_text = "m.raw_text" if "raw_text" in columns else "NULL AS raw_text"
     offset = 0
     while True:
         rows = conn.execute(
-            """
+            f"""
             WITH inbound AS (
               SELECT *, COALESCE(sender = ?, 0) AS is_owner
               FROM messages
@@ -144,7 +147,7 @@ def candidates(conn, chat, now):
                 AND julianday(timestamp) < julianday(?)
             )
             SELECT m.id, m.sender_name, m.content, m.timestamp, m.is_owner,
-                   m.reply_to_message_id, m.reply_to_message_content, m.raw_text
+                   m.reply_to_message_id, m.reply_to_message_content, {raw_text}
             FROM inbound m
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
@@ -479,6 +482,7 @@ def snippet(text, limit):
     return escape(text, quote=False)
 
 
+WRAPPER_HEADERS = ('[Quoted: "', "[Replying to ")
 IMAGE_PLACEHOLDER = re.compile(
     r"\[Image(?:: [^\]\n]+| - save failed; [^\]\n]+| - download failed)?\](?:\s+|$)"
 )
@@ -514,6 +518,9 @@ def owner_entry(conn, chat, candidate, zone):
     if not is_tap and candidate["raw_text"] is not None:
         # The sender's own text or caption; `content` adds host wrappers to it.
         text = candidate["raw_text"]
+    elif not is_tap and text.startswith(WRAPPER_HEADERS):
+        # Rows from before raw_text can't be split from their wrappers; the link shows them.
+        text = "↩️"
     elif not is_tap:
         image = IMAGE_PLACEHOLDER.match(text)
         if image:

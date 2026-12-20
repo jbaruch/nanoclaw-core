@@ -78,6 +78,33 @@ def stub(monkeypatch, module, choices):
     return ask
 
 
+@pytest.mark.parametrize(
+    ("verdicts", "is_main", "expected"),
+    [
+        (["deny"], "0", []),
+        (["allow"], "0", ["0"]),
+        ([None], "0", ["0"]),
+        (["unsure"], "0", ["0"]),
+        (["deny", "allow", "deny", None], "0", ["1", "3"]),
+        (["deny"], "1", ["0"]),
+    ],
+)
+def test_gate_verdict_filters_wake_candidates(checker, monkeypatch, verdicts, is_main, expected):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", is_main)
+    conn.execute("ALTER TABLE messages ADD COLUMN gate_verdict TEXT")
+    for index, verdict in enumerate(verdicts):
+        message(conn, str(index), gate_verdict=verdict)
+    ask = stub(monkeypatch, module, ["unanswered"] * len(verdicts))
+
+    payload, seen = module.check(conn, CHAT, NOW, {})
+
+    assert payload["wake_agent"] is bool(expected)
+    assert [entry["id"] for entry in payload["data"].get("messages", [])] == expected
+    assert seen == dict.fromkeys(expected, "unanswered")
+    assert ask.call_count == len(expected)
+
+
 def test_drop_wakes_with_only_the_dropped_message(checker, monkeypatch):
     module, conn = checker
     message(conn)

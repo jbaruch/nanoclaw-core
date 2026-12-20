@@ -135,6 +135,11 @@ def candidates(conn, chat, now):
     # raw_text arrives with host migration 044; accept the older schema during rollout.
     columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
     raw_text = "m.raw_text" if "raw_text" in columns else "NULL AS raw_text"
+    gate_filter = (
+        "AND gate_verdict IS NOT 'deny'"
+        if "gate_verdict" in columns and os.environ.get("NANOCLAW_IS_MAIN") != "1"
+        else ""
+    )
     offset = 0
     while True:
         rows = conn.execute(
@@ -143,6 +148,7 @@ def candidates(conn, chat, now):
               SELECT *, COALESCE(sender = ?, 0) AS is_owner
               FROM messages
               WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
+                {gate_filter}
                 AND julianday(timestamp) > julianday(?)
                 AND julianday(timestamp) < julianday(?)
             )

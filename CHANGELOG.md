@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.196 — 2026-12-20
+
+- fix(check-unanswered): skip messages the gate denied (#176)
+
 ## 0.1.195 — 2026-12-20
 
 - fix(check-unanswered): treat any reply within 20 minutes as handled (#174)

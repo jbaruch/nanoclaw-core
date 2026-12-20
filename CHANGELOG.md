@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.194 — 2026-12-20
+
+- fix(rules): let a cadence skip SOUL.md when it declares soul: false (#175)
+
 ## 0.1.193 — 2026-12-17
 
 - fix(check-unanswered): flag only real silences, with readable linked notices (#172)

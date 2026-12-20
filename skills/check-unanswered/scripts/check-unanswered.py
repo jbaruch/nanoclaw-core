@@ -144,7 +144,7 @@ def candidates(conn, chat, now):
                 AND julianday(timestamp) < julianday(?)
             )
             SELECT m.id, m.sender_name, m.content, m.timestamp, m.is_owner,
-                   m.reply_to_message_id, m.reply_to_message_content
+                   m.reply_to_message_id, m.reply_to_message_content, m.reply_to_sender_name
             FROM inbound m
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
@@ -507,8 +507,20 @@ def owner_entry(conn, chat, candidate, zone):
     local = instant.astimezone(zone or timezone.utc)
     text = candidate["content"] or ""
     if not is_tap:
-        text = re.sub(r'^\s*(?:\[(?:Replying to [^\n]+?:|Quoted:) ".*?"\]\s*)+', "", text, flags=re.S)
-        image = re.match(r"\[Image(?:: [^\]]+)?\]\s*", text)
+        # Telegram stores the same sender and truncated content used in the reply prefix.
+        sender = candidate["reply_to_sender_name"]
+        parent = candidate["reply_to_message_content"]
+        reply_prefix = f'[Replying to {sender}: "{parent}"]\n' if (
+            sender is not None and parent is not None
+        ) else ""
+        if text.startswith('[Quoted: "'):
+            # The quote has no separate field. Anchor its end to the reply prefix when present.
+            _, boundary, body = text.partition('"]\n' + reply_prefix)
+            if boundary:
+                text = body
+        else:
+            text = text.removeprefix(reply_prefix)
+        image = re.match(r"\[Image(?:(?:: | - )[^\]\n]+)?\]\s*", text)
         if image:
             text = text[image.end():] or "🖼"
     preview = snippet(text, 80)

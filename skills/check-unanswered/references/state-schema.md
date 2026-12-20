@@ -49,14 +49,12 @@ The existing runtime owns and initializes `messages` inline in
 by `addColumnIfMissing`, and the `telegram_message_id` inline upgrade backfills
 inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `sender`, `sender_name`, `content`, `timestamp`, `is_from_me`, `is_bot_message`, `thread_id`,
-`reply_to_message_id`, `reply_to_message_content`, and `telegram_message_id`.
+`reply_to_message_id`, `reply_to_message_content`, `reply_to_sender_name`, and
+`telegram_message_id`.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
-For overdue inputs from the host-identified Main owner, the script bypasses Jev
-and old seen results. Any bot post in the chat after an owner input and within
-20 minutes handles that input, including button taps and messages in other topics.
-Each sweep uses the `⏳` header and lists the oldest inputs that fit within
+The Main owner notice uses the `⏳` header and lists the oldest inputs that fit within
 the script-owned bounds, with `+N` for any additional inputs. It uses the
 operator's current zone from the `current-tz` helper, then the host-provided container `TZ`. If neither is usable, it appends ` UTC`. Typed inputs appear as
 `• DD.MM HH:MM · «<excerpt>»` and taps as

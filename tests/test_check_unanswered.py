@@ -29,7 +29,8 @@ def checker(tmp_path, monkeypatch):
         CREATE TABLE messages (
             id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
             is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0, thread_id TEXT,
-            reply_to_message_id TEXT, reply_to_message_content TEXT, telegram_message_id TEXT,
+            reply_to_message_id TEXT, reply_to_message_content TEXT, reply_to_sender_name TEXT,
+            telegram_message_id TEXT,
             PRIMARY KEY(id, chat_jid)
         );
         CREATE TABLE reactions (
@@ -555,7 +556,10 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         conn,
         "reply",
         sender="owner",
-        content='[Quoted: "old"] [Replying to AyeAye: "budget [draft]"] Send it Friday.',
+        content='[Quoted: "old"]\n[Replying to AyeAye: "budget [draft]"]\nSend it Friday.',
+        reply_to_message_id="budget",
+        reply_to_message_content="budget [draft]",
+        reply_to_sender_name="AyeAye",
     )
     message(conn, "photo", sender="owner", content="[Image: /workspace/group/images/map.jpg]")
     notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
@@ -577,6 +581,59 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         "wake_agent": False,
         "data": {},
     }
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids=["reply", "quoted-reply"])
+def test_owner_notice_shows_cancellation_after_nested_reply(checker, monkeypatch, quoted):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    parent = (
+        '[Replying to Ada: "What should I order?"]\n'
+        "Use the earlier supplier quote and include the installation estimate in the draft."
+    )
+    quote = f'[Quoted: "{parent}"]\n' if quoted else ""
+    message(
+        conn,
+        "cancel",
+        sender="owner",
+        content=f'{quote}[Replying to AyeAye: "{parent}"]\nCancel that order.',
+        reply_to_message_id="order",
+        reply_to_message_content=parent,
+        reply_to_sender_name="AyeAye",
+    )
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        "• 02.01 05:30 · «Cancel that order.»" + module.receipt_marker(CHAT, "cancel"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("caption", "excerpt"), [(" Compare this invoice.", "Compare this invoice."), ("", "🖼")]
+)
+def test_owner_notice_shows_caption_or_icon_after_failed_photo_save(
+    checker, monkeypatch, caption, excerpt
+):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(
+        conn,
+        "invoice",
+        sender="owner",
+        content=(
+            "[Image - save failed; check private storage permissions and free space, then resend]"
+            + caption
+        ),
+    )
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        f"• 02.01 05:30 · «{excerpt}»" + module.receipt_marker(CHAT, "invoice"),
+    ]
 
 
 @pytest.mark.parametrize("zone", ["America/Chicago", "invalid-zone"])

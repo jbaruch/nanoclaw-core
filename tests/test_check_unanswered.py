@@ -2,10 +2,13 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
+from contextlib import redirect_stdout
 from datetime import UTC, datetime
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -28,7 +31,8 @@ def checker(tmp_path, monkeypatch):
         CREATE TABLE messages (
             id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
             is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0, thread_id TEXT,
-            reply_to_message_id TEXT, reply_to_message_content TEXT, telegram_message_id TEXT,
+            reply_to_message_id TEXT, reply_to_message_content TEXT,
+            telegram_message_id TEXT, raw_text TEXT,
             PRIMARY KEY(id, chat_jid)
         );
         CREATE TABLE reactions (
@@ -158,7 +162,7 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     add_message("typed", sender="owner-id", telegram_message_id="124")
     add_message("125", sender="owner-id")
     ids = ["125", *taps, "typed"]
-    add_message("resolved", sender="owner-id", telegram_message_id="123")
+    add_message("resolved", sender="owner-id", timestamp="2025-01-02T11:36:00Z")
     add_message(
         "answer", is_bot_message=1, reply_to_message_id="123", timestamp="2025-01-02T11:55:00Z"
     )
@@ -229,7 +233,7 @@ def test_main_tap_batch_is_handled_by_bot_result(checker, monkeypatch, reply_to)
 
 
 @pytest.mark.parametrize("reply_to", ["owner-answer:26299", "26299"])
-def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
+def test_late_linked_bot_reply_leaves_main_tap_overdue(checker, monkeypatch, reply_to):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
@@ -242,27 +246,27 @@ def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
         reply_to_message_id=reply_to,
         timestamp="2025-01-02T11:55:00Z",
     )
-    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    assert "👆" in module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
     ask.assert_not_called()
 
 
-def test_unthreaded_bot_post_within_grace_leaves_typed_owner_request_flagged(checker, monkeypatch):
+def test_one_reply_handles_four_message_owner_burst(checker, monkeypatch):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     stub(monkeypatch, module, [])
-    message(conn, "typed", sender="owner-id", content="Send the updated budget")
+    for mid in ("reply", "screenshot", "typed", "follow-up"):
+        message(conn, mid, sender="owner-id", thread_id="17")
     message(
         conn,
         "unrelated",
         is_bot_message=1,
-        content="Scheduled status update",
-        timestamp="2025-01-02T11:35:00Z",
+        reply_to_message_id="typed",
+        timestamp="2025-01-02T11:50:00Z",
     )
 
     payload, _ = module.check(conn, CHAT, NOW, {})
-    assert payload["wake_agent"] is True
-    assert "Send the updated budget" in payload["data"]["owner_notice"]
+    assert payload == {"wake_agent": False, "data": {}}
 
 
 def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(checker, monkeypatch):
@@ -302,7 +306,7 @@ def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(check
     assert payload["wake_agent"] is True
     assert payload["data"]["owner_notice"].startswith("⏳\n")
     assert "Добавь доставку в смету" in payload["data"]["owner_notice"]
-    assert "Смета на ремонт" not in payload["data"]["owner_notice"]
+    assert "Смета на ремонт" in payload["data"]["owner_notice"]
     ask.assert_not_called()
 
 
@@ -329,7 +333,6 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
         thread_id="topic",
         timestamp="2025-01-02T11:29:59Z",
     )
-    message(conn, "other-topic", is_bot_message=1, timestamp="2025-01-02T11:31:00Z")
     message(
         conn,
         "other-chat",
@@ -370,7 +373,7 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     ["⏳", "Unresolved owner inputs", "Без ответа:", "No reply:"],
     ids=["current", "legacy", "russian", "english"],
 )
-def test_owner_notice_does_not_handle_newer_input(checker, monkeypatch, prefix, header):
+def test_delivered_notice_counts_as_bot_post_for_newer_input(checker, monkeypatch, prefix, header):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
@@ -405,9 +408,7 @@ def test_owner_notice_does_not_handle_newer_input(checker, monkeypatch, prefix, 
     )
 
     payload, _ = module.check(conn, CHAT, first_sweep.replace(minute=31), seen)
-    assert payload["wake_agent"] is True
-    assert "Second request" in payload["data"]["owner_notice"]
-    assert "First request" not in payload["data"]["owner_notice"]
+    assert payload == {"wake_agent": False, "data": {}}
 
 
 def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch):
@@ -540,12 +541,133 @@ def test_link_helper_failure_reports_one_diagnostic(
     assert "NANOCLAW_DB" in diagnostic
 
 
-def test_timezone_helper_failure_reports_one_diagnostic(monkeypatch, capsys):
+def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_path):
+    _, conn = checker
+    chat = "tg:-1001234567890"
+    for skill in ("check-unanswered", "current-tz", "query-history"):
+        shutil.copytree(REPO_ROOT / "skills" / skill, tmp_path / ("tessl__" + skill))
+    module = _load(
+        "installed", str(tmp_path / "tessl__check-unanswered/scripts/check-unanswered.py")
+    )
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    conn.executescript("""
+        CREATE TABLE tz_state(id INTEGER, current_tz TEXT, schema_version INTEGER);
+        INSERT INTO tz_state VALUES(1, 'America/Chicago', 4);
+    """)
+    real_run = subprocess.run
+    tz_helper = tmp_path / "tessl__current-tz/scripts/read-current-tz.py"
+
+    def run_helper(argv, **kwargs):
+        if argv[1] != str(tz_helper):
+            return real_run(argv, **kwargs)
+        reader = _load("installed_current_tz", argv[1])
+        monkeypatch.setattr(reader, "DB_PATH", conn.execute("PRAGMA database_list").fetchone()[2])
+        with redirect_stdout(StringIO()) as stdout:
+            assert reader.main(argv[2:]) == 0
+        return subprocess.CompletedProcess(argv, 0, stdout.getvalue())
+
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setattr(module.subprocess, "run", run_helper)
+    message(
+        conn,
+        "reply",
+        chat_jid=chat,
+        sender="owner",
+        telegram_message_id="841",
+        content='[Replying to AyeAye: "budget [draft]"]\nSend it Friday.',
+        raw_text="Send it Friday.",
+    )
+    message(
+        conn,
+        "photo",
+        chat_jid=chat,
+        sender="owner",
+        telegram_message_id="842",
+        content="[Image: /workspace/group/images/map.jpg]",
+    )
+    notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/842">«🖼»</a>'
+        + module.receipt_marker(chat, "photo"),
+        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/841">«Send it Friday.»</a>'
+        + module.receipt_marker(chat, "reply"),
+    ]
+    message(
+        conn,
+        "delivered",
+        chat_jid=chat,
+        content=notice,
+        is_from_me=1,
+        is_bot_message=1,
+        telegram_message_id="500",
+        timestamp=NOW.isoformat(),
+    )
+    assert module.check(conn, chat, NOW.replace(minute=2), {})[0] == {
+        "wake_agent": False,
+        "data": {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("content", "raw_text", "excerpt"),
+    [
+        ('[Replying to AyeAye: "Order it."]\nCancel it.', "Cancel it.", "Cancel it."),
+        ('[Quoted: "a"]\n[Replying to Ada: "b"]\nagreed', "agreed", "agreed"),
+        ('See [Message: "Supplier quote"] now', "See t.me/c/1/9 now", "See t.me/c/1/9 now"),
+        ('[Replying to AyeAye: "x"] Send ["a"] now', 'Send ["a"] now', 'Send ["a"] now'),
+        ("[Image] [Image] is my caption", "[Image] is my caption", "[Image] is my caption"),
+        ("Order it.", None, "Order it."),
+        ("[Image: /workspace/group/images/map.jpg]", None, "🖼"),
+        ("[Image - download failed] Compare this.", None, "Compare this."),
+        ('[Replying to AyeAye: "' + "long old card " * 10 + '"]\nCancel it.', None, "↩️"),
+    ],
+    ids=[
+        "reply",
+        "quoted-reply",
+        "expanded-link",
+        "json",
+        "literal-placeholder",
+        "null-raw-text",
+        "captionless-image",
+        "old-row-caption",
+        "old-row-wrapper",
+    ],
+)
+def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, raw_text, excerpt):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(conn, "request", sender="owner", content=content, raw_text=raw_text)
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        f"• 02.01 05:30 · «{excerpt}»" + module.receipt_marker(CHAT, "request"),
+    ]
+
+
+def test_owner_notice_reads_schema_without_raw_text(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    conn.execute("ALTER TABLE messages DROP COLUMN raw_text")
+    message(conn, "request", sender="owner", content="Order it.")
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines()[1].startswith("• 02.01 05:30 · «Order it.»")
+
+
+@pytest.mark.parametrize("zone", ["America/Chicago", "invalid-zone"])
+def test_timezone_helper_failure_reports_one_diagnostic(monkeypatch, capsys, zone):
+    monkeypatch.setenv("TZ", zone)
     module = _load("check_unanswered", "skills/check-unanswered/scripts/check-unanswered.py")
     failure = subprocess.CalledProcessError(1, "helper", stderr="raw helper stderr")
     monkeypatch.setattr(module.subprocess, "run", Mock(side_effect=failure))
 
-    assert module.owner_timezone(CHAT) is None
+    expected = ZoneInfo(zone) if zone == "America/Chicago" else None
+    assert module.owner_timezone(CHAT) == expected
     [diagnostic] = capsys.readouterr().err.splitlines()
     assert "read-current-tz.py" in diagnostic
     assert "exit status 1" in diagnostic

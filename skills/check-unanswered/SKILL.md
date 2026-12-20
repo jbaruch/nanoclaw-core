@@ -52,7 +52,9 @@ If `data.owner_notice` is present, send its text verbatim once through
 `mcp__nanoclaw__send_message` to the verified current Main chat. For an explicit
 check, set `reply_to` to the invoking message's ID. For a cadence wake, omit
 `reply_to`. The language-neutral notice starts with `⏳` and shows numeric
-local times and short excerpts. Tap entries show the button label and an
+local times and the owner's words, or 🖼 for an image alone. The words come from
+the host's `messages.raw_text`. One notice covers
+the outstanding inputs, with `+N` for overflow. Tap entries show the button label and an
 excerpt from the original card. The precheck resolves each typed-message or
 card excerpt link through query-history. Unlinked excerpts are plain text.
 Send the supplied text as-is, including its invisible

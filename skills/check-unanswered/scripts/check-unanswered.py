@@ -25,7 +25,7 @@ from itertools import chain, groupby, islice
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-SKILLS_ROOT = Path(__file__).resolve().parents[2]
+SKILL_DIR = Path(__file__).resolve().parents[1]
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
 MODEL = "jev-1.14.0"
 # Owner approval for question v4 and the pinned model:
@@ -132,10 +132,13 @@ def candidates(conn, chat, now):
     """Read-only host schema; batch queries at 50 rows, oldest first."""
     conn.create_function("owner_receipt_marker", 2, receipt_marker, deterministic=True)
     conn.create_function("is_owner_notice", 1, is_owner_notice, deterministic=True)
+    # raw_text arrives with host migration 044; accept the older schema during rollout.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+    raw_text = "m.raw_text" if "raw_text" in columns else "NULL AS raw_text"
     offset = 0
     while True:
         rows = conn.execute(
-            """
+            f"""
             WITH inbound AS (
               SELECT *, COALESCE(sender = ?, 0) AS is_owner
               FROM messages
@@ -144,22 +147,17 @@ def candidates(conn, chat, now):
                 AND julianday(timestamp) < julianday(?)
             )
             SELECT m.id, m.sender_name, m.content, m.timestamp, m.is_owner,
-                   m.reply_to_message_id, m.reply_to_message_content
+                   m.reply_to_message_id, m.reply_to_message_content, {raw_text}
             FROM inbound m
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
                   AND (r.is_from_me = 1 OR r.is_bot_message = 1)
-                  AND (NOT m.is_owner OR julianday(r.timestamp) > julianday(m.timestamp))
-                  AND (
-                    r.reply_to_message_id = m.id
+                  AND CASE WHEN m.is_owner THEN
+                    julianday(r.timestamp) > julianday(m.timestamp)
+                    AND julianday(r.timestamp) <= julianday(m.timestamp, ?)
+                  ELSE r.reply_to_message_id = m.id
                     OR r.reply_to_message_id = m.telegram_message_id
-                    OR (m.is_owner AND m.id GLOB 'owner-answer:*' AND (
-                      r.reply_to_message_id = m.reply_to_message_id
-                      OR (r.thread_id IS m.thread_id
-                          AND julianday(r.timestamp) <= julianday(m.timestamp, ?)
-                          AND NOT is_owner_notice(r.content))
-                    ))
-                  )
+                  END
               )
               AND CASE WHEN m.is_owner THEN NOT EXISTS (
                 SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
@@ -431,9 +429,10 @@ def classify(state):
 
 
 def helper_result(script, *args, chat, failure_hint=None):
+    prefix = SKILL_DIR.name.removesuffix("check-unanswered")
     try:
         result = subprocess.run(
-            [sys.executable, str(SKILLS_ROOT / script), *args],
+            [sys.executable, str(SKILL_DIR.parent / (prefix + script)), *args],
             env={**os.environ, "NANOCLAW_CHAT_JID": chat},
             capture_output=True,
             text=True,
@@ -463,15 +462,16 @@ def owner_timezone(chat):
         "current-tz/scripts/read-current-tz.py",
         chat=chat,
         failure_hint=(
-            "Using UTC for owner notices. Verify the installed current-tz helper and "
+            "Checking the container TZ before falling back to UTC. Verify the installed current-tz helper and "
             "check that /workspace/store/messages.db is readable and contains tz_state."
         ),
     )
-    if result.get("available") is True:
-        try:
-            return ZoneInfo(result["tz"])
-        except (KeyError, ValueError, ZoneInfoNotFoundError):
-            pass
+    for name in (result.get("tz") if result.get("available") is True else None, os.getenv("TZ")):
+        if name:
+            try:
+                return ZoneInfo(name)
+            except (TypeError, ValueError, ZoneInfoNotFoundError):
+                continue
     return None
 
 
@@ -480,6 +480,12 @@ def snippet(text, limit):
     if len(text) > limit:
         text = text[:limit].rstrip() + "…"
     return escape(text, quote=False)
+
+
+WRAPPER_HEADERS = ('[Quoted: "', "[Replying to ")
+IMAGE_PLACEHOLDER = re.compile(
+    r"\[Image(?:: [^\]\n]+| - save failed; [^\]\n]+| - download failed)?\](?:\s+|$)"
+)
 
 
 def card_text(conn, chat, candidate):
@@ -508,7 +514,18 @@ def owner_entry(conn, chat, candidate, zone):
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=timezone.utc)
     local = instant.astimezone(zone or timezone.utc)
-    preview = snippet(candidate["content"], 80)
+    text = candidate["content"] or ""
+    if not is_tap and candidate["raw_text"] is not None:
+        # The sender's own text or caption; `content` adds host wrappers to it.
+        text = candidate["raw_text"]
+    elif not is_tap and text.startswith(WRAPPER_HEADERS):
+        # Rows from before raw_text can't be split from their wrappers; the link shows them.
+        text = "↩️"
+    elif not is_tap:
+        image = IMAGE_PLACEHOLDER.match(text)
+        if image:
+            text = text[image.end():] or "🖼"
+    preview = snippet(text, 80)
     card = snippet(card_text(conn, chat, candidate), 60) if is_tap else ""
 
     resolved = helper_result(

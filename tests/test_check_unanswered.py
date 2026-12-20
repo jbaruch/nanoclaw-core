@@ -643,6 +643,10 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
             'Send JSON ["a"] now.',
         ),
         (
+            '[Quoted: "Please use JSON ["a"] and the old text"]\nCancel it.',
+            "Cancel it.",
+        ),
+        (
             '[Replying to AyeAye: "Original invoice"]\n'
             "[Image - save failed; check private storage permissions and free space, then resend] "
             "Compare this invoice.",
@@ -667,6 +671,7 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         "missing-link",
         "rewritten-link-in-body",
         "body-delimiter",
+        "quoted-json",
         "failed-image-caption",
         "failed-image-only",
         "download-failed-caption",

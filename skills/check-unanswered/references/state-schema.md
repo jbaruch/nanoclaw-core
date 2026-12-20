@@ -55,6 +55,11 @@ The host's nullable `raw_text` column
 ([jbaruch/nanoclaw#1995](https://github.com/jbaruch/nanoclaw/pull/1995)) holds
 the inbound Telegram text or caption as the sender typed it. A schema without
 it reads as `NULL` for every row.
+Host state migration 045 adds the nullable `messages.gate_verdict` column.
+The inbound gate orchestrator writes its final verdict for the message's
+`(chat_jid, id)`. The filtered store copies it with the current chat's messages.
+Only a stored `deny` excludes a non-Main candidate. A missing column, a null
+verdict or an inconclusive verdict leaves the message eligible for review.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.

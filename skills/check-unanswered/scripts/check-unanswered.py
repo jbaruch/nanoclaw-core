@@ -144,7 +144,7 @@ def candidates(conn, chat, now):
                 AND julianday(timestamp) < julianday(?)
             )
             SELECT m.id, m.sender_name, m.content, m.timestamp, m.is_owner,
-                   m.reply_to_message_id, m.reply_to_message_content
+                   m.reply_to_message_id, m.reply_to_message_content, m.raw_text
             FROM inbound m
             WHERE NOT EXISTS (
                 SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
@@ -479,47 +479,9 @@ def snippet(text, limit):
     return escape(text, quote=False)
 
 
-QUOTED_HEADER = '[Quoted: "'
-REPLY_HEADER = r'\[Replying to [^\n]*?: "'
-WRAPPER_TOKEN = re.compile(
-    rf'{re.escape(QUOTED_HEADER)}|{REPLY_HEADER}|\[Message: "|\[Message: not found\]|"\]'
-)
 IMAGE_PLACEHOLDER = re.compile(
     r"\[Image(?:: [^\]\n]+| - save failed; [^\]\n]+| - download failed)?\](?:\s+|$)"
 )
-
-
-def strip_telegram_wrapper(text, header, parent=None):
-    opening = re.match(header, text)
-    if opening is None:
-        return text
-    # Reply metadata has the original parent text, including any truncated wrapper.
-    if parent is not None:
-        for separator in ("\n", " "):
-            suffix = f'{parent}"]{separator}'
-            if text.startswith(suffix, opening.end()):
-                return text[opening.end() + len(suffix):]
-    # Host wrappers can contain stored replies and post-wrap link expansions.
-    # Count their delimiters without changing the original text or scanning the body.
-    # The host always ends its wrapper with '"]' and a newline, so prefer that
-    # close; quoted text may contain '"] ' (for example JSON).
-    depth = 1
-    space_close = None
-    for token in WRAPPER_TOKEN.finditer(text, opening.end()):
-        value = token.group()
-        if value == "[Message: not found]":
-            continue
-        if value != '"]':
-            depth += 1
-        elif depth > 1:
-            depth -= 1
-        elif token.end() == len(text) or text[token.end()] == "\n":
-            return text[token.end() + 1:]
-        elif text[token.end()] == " " and space_close is None:
-            space_close = token.end()
-    if space_close is not None:
-        return text[space_close + 1:]
-    return text
 
 
 def card_text(conn, chat, candidate):
@@ -549,9 +511,10 @@ def owner_entry(conn, chat, candidate, zone):
         instant = instant.replace(tzinfo=timezone.utc)
     local = instant.astimezone(zone or timezone.utc)
     text = candidate["content"] or ""
-    if not is_tap:
-        text = strip_telegram_wrapper(text, re.escape(QUOTED_HEADER))
-        text = strip_telegram_wrapper(text, REPLY_HEADER, candidate["reply_to_message_content"])
+    if not is_tap and candidate["raw_text"] is not None:
+        # The sender's own text or caption; `content` adds host wrappers to it.
+        text = candidate["raw_text"]
+    elif not is_tap:
         image = IMAGE_PLACEHOLDER.match(text)
         if image:
             text = text[image.end():] or "🖼"

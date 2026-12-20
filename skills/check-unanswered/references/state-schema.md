@@ -49,8 +49,11 @@ The existing runtime owns and initializes `messages` inline in
 by `addColumnIfMissing`, and the `telegram_message_id` inline upgrade backfills
 inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `sender`, `sender_name`, `content`, `timestamp`, `is_from_me`, `is_bot_message`, `thread_id`,
-`reply_to_message_id`, `reply_to_message_content`, and
-`telegram_message_id`.
+`reply_to_message_id`, `reply_to_message_content`,
+`telegram_message_id`, and `raw_text`.
+The host's `raw_text` column is required
+([jbaruch/nanoclaw#1995](https://github.com/jbaruch/nanoclaw/pull/1995)). It is
+nullable and holds the inbound Telegram text or caption as the sender typed it.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
@@ -61,6 +64,9 @@ operator's current zone from the `current-tz` helper, then the host-provided con
 `• DD.MM HH:MM · 👆 «<button>» → «<card excerpt>»`. The quoted message or card
 excerpt links to the original when query-history resolves a link. Otherwise
 the excerpt appears as plain text.
+A typed input's excerpt comes from `raw_text`. When it is `NULL`, the excerpt
+comes from `content`, with a leading image placeholder dropped, or shown as 🖼
+when nothing follows it.
 
 Each entry ends with an invisible fingerprint of the chat and stored input ID.
 A delivered receipt is a bot message in the same chat with a Telegram message

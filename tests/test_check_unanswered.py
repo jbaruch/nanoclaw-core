@@ -32,7 +32,7 @@ def checker(tmp_path, monkeypatch):
             id TEXT, chat_jid TEXT, sender TEXT, sender_name TEXT, content TEXT, timestamp TEXT,
             is_from_me INTEGER DEFAULT 0, is_bot_message INTEGER DEFAULT 0, thread_id TEXT,
             reply_to_message_id TEXT, reply_to_message_content TEXT,
-            telegram_message_id TEXT,
+            telegram_message_id TEXT, raw_text TEXT,
             PRIMARY KEY(id, chat_jid)
         );
         CREATE TABLE reactions (
@@ -575,7 +575,8 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         chat_jid=chat,
         sender="owner",
         telegram_message_id="841",
-        content='[Quoted: "old"]\n[Replying to AyeAye: "budget [draft]"]\nSend it Friday.',
+        content='[Replying to AyeAye: "budget [draft]"]\nSend it Friday.',
+        raw_text="Send it Friday.",
     )
     message(
         conn,
@@ -610,105 +611,38 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize(
-    ("content", "excerpt"),
+    ("content", "raw_text", "excerpt"),
     [
-        ('[Replying to AyeAye: "Order it."] Cancel that order.', "Cancel that order."),
-        (
-            '[Replying to AyeAye: "[Replying to Ada: "Which part?"]\nOrder it."]\n'
-            "Cancel that order.",
-            "Cancel that order.",
-        ),
-        (
-            '[Quoted: "Order it."]\n'
-            '[Replying to AyeAye: "[Replying to Ada: "Which part?"] Order it."] '
-            "Cancel that order.",
-            "Cancel that order.",
-        ),
-        (
-            '[Replying to AyeAye: "Use [Message: "Supplier quote"] and order it."] '
-            "Cancel that order.",
-            "Cancel that order.",
-        ),
-        (
-            '[Replying to AyeAye: "Use [Message: not found] and order it."]\nCancel that order.',
-            "Cancel that order.",
-        ),
-        (
-            '[Replying to AyeAye: "Order it."]\n'
-            'Cancel the order from [Message: "Supplier quote"] immediately.',
-            'Cancel the order from [Message: "Supplier quote"] immediately.',
-        ),
-        (
-            '[Replying to AyeAye: "Earlier."] Send JSON ["a"] now.',
-            'Send JSON ["a"] now.',
-        ),
-        (
-            '[Quoted: "Please use JSON ["a"] and the old text"]\nCancel it.',
-            "Cancel it.",
-        ),
-        (
-            '[Replying to AyeAye: "Original invoice"]\n'
-            "[Image - save failed; check private storage permissions and free space, then resend] "
-            "Compare this invoice.",
-            "Compare this invoice.",
-        ),
-        (
-            "[Image - save failed; check private storage permissions and free space, then resend]",
-            "🖼",
-        ),
-        (
-            '[Replying to AyeAye: "Original invoice"]\n'
-            "[Image - download failed] Compare this invoice.",
-            "Compare this invoice.",
-        ),
-        ("[Image - download failed]", "🖼"),
+        ('[Replying to AyeAye: "Order it."]\nCancel it.', "Cancel it.", "Cancel it."),
+        ('[Quoted: "a"]\n[Replying to Ada: "b"]\nagreed', "agreed", "agreed"),
+        ('See [Message: "Supplier quote"] now', "See t.me/c/1/9 now", "See t.me/c/1/9 now"),
+        ('[Replying to AyeAye: "x"] Send ["a"] now', 'Send ["a"] now', 'Send ["a"] now'),
+        ("[Image] [Image] is my caption", "[Image] is my caption", "[Image] is my caption"),
+        ("Order it.", None, "Order it."),
+        ("[Image: /workspace/group/images/map.jpg]", None, "🖼"),
+        ("[Image - download failed] Compare this.", None, "Compare this."),
     ],
     ids=[
-        "plain-reply",
-        "nested-reply",
-        "quoted-nested-reply",
-        "rewritten-link",
-        "missing-link",
-        "rewritten-link-in-body",
-        "body-delimiter",
-        "quoted-json",
-        "failed-image-caption",
-        "failed-image-only",
-        "download-failed-caption",
-        "download-failed-only",
+        "reply",
+        "quoted-reply",
+        "expanded-link",
+        "json",
+        "literal-placeholder",
+        "null-raw-text",
+        "captionless-image",
+        "old-row-caption",
     ],
 )
-def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, excerpt):
+def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, raw_text, excerpt):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
-    message(conn, "request", sender="owner", content=content)
+    message(conn, "request", sender="owner", content=content, raw_text=raw_text)
 
     notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
     assert notice.splitlines() == [
         "⏳",
         f"• 02.01 05:30 · «{excerpt}»" + module.receipt_marker(CHAT, "request"),
-    ]
-
-
-def test_owner_notice_uses_parent_metadata_for_a_truncated_nested_wrapper(checker, monkeypatch):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
-    parent = '[Replying to Ada: "' + "x" * 181 + "..."
-    message(
-        conn,
-        "request",
-        sender="owner",
-        content=f'[Replying to AyeAye: "{parent}"]\nCancel that order.',
-        reply_to_message_id="parent",
-        reply_to_message_content=parent,
-    )
-
-    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
-    assert notice.splitlines() == [
-        "⏳",
-        "• 02.01 05:30 · «Cancel that order.»" + module.receipt_marker(CHAT, "request"),
     ]
 
 

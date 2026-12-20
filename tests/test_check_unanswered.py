@@ -6,7 +6,9 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+from contextlib import redirect_stdout
 from datetime import UTC, datetime
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
@@ -541,6 +543,7 @@ def test_link_helper_failure_reports_one_diagnostic(
 
 def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_path):
     _, conn = checker
+    chat = "tg:-1001234567890"
     for skill in ("check-unanswered", "current-tz", "query-history"):
         shutil.copytree(REPO_ROOT / "skills" / skill, tmp_path / ("tessl__" + skill))
     module = _load(
@@ -552,29 +555,55 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         CREATE TABLE tz_state(id INTEGER, current_tz TEXT, schema_version INTEGER);
         INSERT INTO tz_state VALUES(1, 'America/Chicago', 4);
     """)
+    real_run = subprocess.run
+    tz_helper = tmp_path / "tessl__current-tz/scripts/read-current-tz.py"
+
+    def run_helper(argv, **kwargs):
+        if argv[1] != str(tz_helper):
+            return real_run(argv, **kwargs)
+        reader = _load("installed_current_tz", argv[1])
+        monkeypatch.setattr(reader, "DB_PATH", conn.execute("PRAGMA database_list").fetchone()[2])
+        with redirect_stdout(StringIO()) as stdout:
+            assert reader.main(argv[2:]) == 0
+        return subprocess.CompletedProcess(argv, 0, stdout.getvalue())
+
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setattr(module.subprocess, "run", run_helper)
     message(
         conn,
         "reply",
+        chat_jid=chat,
         sender="owner",
+        telegram_message_id="841",
         content='[Quoted: "old"]\n[Replying to AyeAye: "budget [draft]"]\nSend it Friday.',
     )
-    message(conn, "photo", sender="owner", content="[Image: /workspace/group/images/map.jpg]")
-    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    message(
+        conn,
+        "photo",
+        chat_jid=chat,
+        sender="owner",
+        telegram_message_id="842",
+        content="[Image: /workspace/group/images/map.jpg]",
+    )
+    notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
     assert notice.splitlines() == [
         "⏳",
-        "• 02.01 05:30 · «🖼»" + module.receipt_marker(CHAT, "photo"),
-        "• 02.01 05:30 · «Send it Friday.»" + module.receipt_marker(CHAT, "reply"),
+        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/842">«🖼»</a>'
+        + module.receipt_marker(chat, "photo"),
+        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/841">«Send it Friday.»</a>'
+        + module.receipt_marker(chat, "reply"),
     ]
     message(
         conn,
         "delivered",
+        chat_jid=chat,
         content=notice,
         is_from_me=1,
         is_bot_message=1,
         telegram_message_id="500",
         timestamp=NOW.isoformat(),
     )
-    assert module.check(conn, CHAT, NOW.replace(minute=2), {})[0] == {
+    assert module.check(conn, chat, NOW.replace(minute=2), {})[0] == {
         "wake_agent": False,
         "data": {},
     }
@@ -605,6 +634,15 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
             "Cancel that order.",
         ),
         (
+            '[Replying to AyeAye: "Order it."]\n'
+            'Cancel the order from [Message: "Supplier quote"] immediately.',
+            'Cancel the order from [Message: "Supplier quote"] immediately.',
+        ),
+        (
+            '[Replying to AyeAye: "Earlier."] Send JSON ["a"] now.',
+            'Send JSON ["a"] now.',
+        ),
+        (
             '[Replying to AyeAye: "Original invoice"]\n'
             "[Image - save failed; check private storage permissions and free space, then resend] "
             "Compare this invoice.",
@@ -614,6 +652,12 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
             "[Image - save failed; check private storage permissions and free space, then resend]",
             "🖼",
         ),
+        (
+            '[Replying to AyeAye: "Original invoice"]\n'
+            "[Image - download failed] Compare this invoice.",
+            "Compare this invoice.",
+        ),
+        ("[Image - download failed]", "🖼"),
     ],
     ids=[
         "plain-reply",
@@ -621,8 +665,12 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         "quoted-nested-reply",
         "rewritten-link",
         "missing-link",
+        "rewritten-link-in-body",
+        "body-delimiter",
         "failed-image-caption",
         "failed-image-only",
+        "download-failed-caption",
+        "download-failed-only",
     ],
 )
 def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, excerpt):
@@ -635,6 +683,27 @@ def test_owner_notice_shows_own_excerpt(checker, monkeypatch, content, excerpt):
     assert notice.splitlines() == [
         "⏳",
         f"• 02.01 05:30 · «{excerpt}»" + module.receipt_marker(CHAT, "request"),
+    ]
+
+
+def test_owner_notice_uses_parent_metadata_for_a_truncated_nested_wrapper(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    parent = '[Replying to Ada: "' + "x" * 181 + "..."
+    message(
+        conn,
+        "request",
+        sender="owner",
+        content=f'[Replying to AyeAye: "{parent}"]\nCancel that order.',
+        reply_to_message_id="parent",
+        reply_to_message_content=parent,
+    )
+
+    notice = module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert notice.splitlines() == [
+        "⏳",
+        "• 02.01 05:30 · «Cancel that order.»" + module.receipt_marker(CHAT, "request"),
     ]
 
 

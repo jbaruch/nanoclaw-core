@@ -4,8 +4,16 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .conftest import _load
+
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = "skills/current-tz/scripts/read-current-tz.py"
+
+
+def test_current_tz_ignores_inherited_db_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("NANOCLAW_DB", str(tmp_path / "alternate.db"))
+    reader = _load("current_tz_fixed_source", HELPER)
+    assert reader.DB_PATH == "/workspace/store/messages.db"
 
 
 def test_named_provider_contract_and_helper_reference_are_co_shipped():

@@ -479,6 +479,42 @@ def snippet(text, limit):
     return escape(text, quote=False)
 
 
+QUOTED_HEADER = '[Quoted: "'
+REPLY_HEADER = r'\[Replying to [^\n]*?: "'
+WRAPPER_TOKEN = re.compile(
+    rf'{re.escape(QUOTED_HEADER)}|{REPLY_HEADER}|\[Message: "|\[Message: not found\]|"\]'
+)
+IMAGE_PLACEHOLDER = re.compile(
+    r"\[Image(?:: [^\]\n]+| - save failed; [^\]\n]+| - download failed)?\](?:\s+|$)"
+)
+
+
+def strip_telegram_wrapper(text, header, parent=None):
+    opening = re.match(header, text)
+    if opening is None:
+        return text
+    # Reply metadata has the original parent text, including any truncated wrapper.
+    if parent is not None:
+        for separator in ("\n", " "):
+            suffix = f'{parent}"]{separator}'
+            if text.startswith(suffix, opening.end()):
+                return text[opening.end() + len(suffix):]
+    # Host wrappers can contain stored replies and post-wrap link expansions.
+    # Count their delimiters without changing the original text or scanning the body.
+    depth = 1
+    for token in WRAPPER_TOKEN.finditer(text, opening.end()):
+        value = token.group()
+        if value == "[Message: not found]":
+            continue
+        if value != '"]':
+            depth += 1
+        elif depth > 1:
+            depth -= 1
+        elif token.end() == len(text) or text[token.end()] in " \n":
+            return text[token.end() + 1:]
+    return text
+
+
 def card_text(conn, chat, candidate):
     parent = candidate["reply_to_message_id"]
     rows = conn.execute(
@@ -507,10 +543,9 @@ def owner_entry(conn, chat, candidate, zone):
     local = instant.astimezone(zone or timezone.utc)
     text = candidate["content"] or ""
     if not is_tap:
-        if text.startswith(("[Replying to ", "[Quoted: ")):
-            # Telegram also writes a newline after the wrapper.
-            text = text.replace('"]\n', '"] ').rpartition('"] ')[2]
-        image = re.match(r"\[Image(?:: [^\]\n]+| - save failed; [^\]\n]+)?\](?:\s+|$)", text)
+        text = strip_telegram_wrapper(text, re.escape(QUOTED_HEADER))
+        text = strip_telegram_wrapper(text, REPLY_HEADER, candidate["reply_to_message_content"])
+        image = IMAGE_PLACEHOLDER.match(text)
         if image:
             text = text[image.end():] or "🖼"
     preview = snippet(text, 80)

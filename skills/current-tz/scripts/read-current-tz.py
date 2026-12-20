@@ -54,13 +54,12 @@ Exit codes:
 
 import argparse
 import json
-import os
 import sqlite3
 import sys
 import zoneinfo
 from datetime import datetime, timezone
 
-DB_PATH = os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db")
+DB_PATH = "/workspace/store/messages.db"
 
 # The one `tz_state.schema_version` this reader interprets — the check
 # is strict equality, not a ceiling. The host orchestrator owns

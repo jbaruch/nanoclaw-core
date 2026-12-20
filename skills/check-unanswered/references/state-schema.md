@@ -49,7 +49,7 @@ The existing runtime owns and initializes `messages` inline in
 by `addColumnIfMissing`, and the `telegram_message_id` inline upgrade backfills
 inbound Telegram IDs. This reader requires message `id`, `chat_jid`,
 `sender`, `sender_name`, `content`, `timestamp`, `is_from_me`, `is_bot_message`, `thread_id`,
-`reply_to_message_id`, `reply_to_message_content`, `reply_to_sender_name`, and
+`reply_to_message_id`, `reply_to_message_content`, and
 `telegram_message_id`.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat

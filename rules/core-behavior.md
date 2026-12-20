@@ -7,6 +7,7 @@ alwaysApply: true
 ## Identity
 
 - Read and embody SOUL.md before first response; reread after compaction.
+- Narrow exception: a scheduled cadence wake whose installed cadence skill declares `soul: false` in its frontmatter skips SOUL.md; every other turn (all inbound conversations and all wakes without that declaration) still reads and embodies it.
 - Runtime `ASSISTANT_NAME` / `ASSISTANT_USERNAME` name one agent. Treat display-name trigger and Telegram @username as one entity; never split into multiple addressees or roles.
 
 ## Async Tasks

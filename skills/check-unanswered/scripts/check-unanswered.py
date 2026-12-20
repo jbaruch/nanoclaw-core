@@ -499,13 +499,12 @@ def strip_telegram_wrapper(text, header, parent=None):
             suffix = f'{parent}"]{separator}'
             if text.startswith(suffix, opening.end()):
                 return text[opening.end() + len(suffix):]
-    # The host ends each wrapper with '"]' and a newline. Quoted text can hold
-    # that sequence too, so the owner's own text starts after the last one.
-    close = text.rfind('"]\n', opening.end())
-    if close != -1:
-        return text[close + 3:]
-    # Without a newline close, count nested wrapper delimiters to find a space close.
+    # Host wrappers can contain stored replies and post-wrap link expansions.
+    # Count their delimiters without changing the original text or scanning the body.
+    # The host always ends its wrapper with '"]' and a newline, so prefer that
+    # close; quoted text may contain '"] ' (for example JSON).
     depth = 1
+    space_close = None
     for token in WRAPPER_TOKEN.finditer(text, opening.end()):
         value = token.group()
         if value == "[Message: not found]":
@@ -514,8 +513,12 @@ def strip_telegram_wrapper(text, header, parent=None):
             depth += 1
         elif depth > 1:
             depth -= 1
-        elif token.end() == len(text) or text[token.end()] == " ":
+        elif token.end() == len(text) or text[token.end()] == "\n":
             return text[token.end() + 1:]
+        elif text[token.end()] == " " and space_close is None:
+            space_close = token.end()
+    if space_close is not None:
+        return text[space_close + 1:]
     return text
 
 

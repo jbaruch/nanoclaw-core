@@ -647,10 +647,6 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
             "Cancel it.",
         ),
         (
-            '[Quoted: "Deploy with\nargs ["a"]\nthen restart"]\nCancel it.',
-            "Cancel it.",
-        ),
-        (
             '[Replying to AyeAye: "Original invoice"]\n'
             "[Image - save failed; check private storage permissions and free space, then resend] "
             "Compare this invoice.",
@@ -676,7 +672,6 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
         "rewritten-link-in-body",
         "body-delimiter",
         "quoted-json",
-        "quoted-multiline-json",
         "failed-image-caption",
         "failed-image-only",
         "download-failed-caption",

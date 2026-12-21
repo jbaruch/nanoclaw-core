@@ -191,10 +191,6 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     add_message("typed", sender="owner-id", telegram_message_id="124")
     add_message("125", sender="owner-id")
     ids = ["125", *taps, "typed"]
-    add_message("resolved", sender="owner-id", timestamp="2025-01-02T11:36:00Z")
-    add_message(
-        "answer", is_bot_message=1, reply_to_message_id="123", timestamp="2025-01-02T11:55:00Z"
-    )
     add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
 
     def sweep():
@@ -234,40 +230,19 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
     ask.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "reply_to", ["owner-answer:26299", "26299", None], ids=["tap", "card", "unlinked"]
-)
-def test_main_tap_batch_is_handled_by_bot_result(checker, monkeypatch, reply_to):
+@pytest.mark.parametrize("reply_to", ["owner-answer:26299", "26300"])
+def test_late_linked_bot_reply_handles_main_tap(checker, monkeypatch, reply_to):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     ask = stub(monkeypatch, module, [])
-    for card_id, second in enumerate((3, 10, 18, 24, 31, 40, 48), start=26299):
-        message(
-            conn,
-            f"owner-answer:{card_id}",
-            sender="owner-id",
-            reply_to_message_id=str(card_id),
-            timestamp=f"2025-01-02T11:06:{second:02}Z",
-        )
     message(
         conn,
-        "result",
-        is_bot_message=1,
-        reply_to_message_id=reply_to,
-        timestamp="2025-01-02T11:06:53Z",
+        "owner-answer:26299",
+        sender="owner-id",
+        reply_to_message_id="26299",
+        telegram_message_id="26300",
     )
-    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
-    ask.assert_not_called()
-
-
-@pytest.mark.parametrize("reply_to", ["owner-answer:26299", "26299"])
-def test_late_linked_bot_reply_leaves_main_tap_overdue(checker, monkeypatch, reply_to):
-    module, conn = checker
-    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
-    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
-    ask = stub(monkeypatch, module, [])
-    message(conn, "owner-answer:26299", sender="owner-id", reply_to_message_id="26299")
     message(
         conn,
         "late-result",
@@ -275,27 +250,113 @@ def test_late_linked_bot_reply_leaves_main_tap_overdue(checker, monkeypatch, rep
         reply_to_message_id=reply_to,
         timestamp="2025-01-02T11:55:00Z",
     )
-    assert "👆" in module.check(conn, CHAT, NOW, {})[0]["data"]["owner_notice"]
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
     ask.assert_not_called()
 
 
-def test_one_reply_handles_four_message_owner_burst(checker, monkeypatch):
+def test_december_20_reply_to_different_tap_leaves_reminder_request_overdue(checker, monkeypatch):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     stub(monkeypatch, module, [])
-    for mid in ("reply", "screenshot", "typed", "follow-up"):
+    message(
+        conn,
+        "owner-answer:b",
+        sender="owner-id",
+        content="Other tap",
+        timestamp="2026-12-20T11:29:59Z",
+    )
+    message(
+        conn,
+        "owner-answer:a",
+        sender="owner-id",
+        content="Send the follow-up reminder emails",
+        timestamp="2026-12-20T11:30:00Z",
+    )
+    message(
+        conn,
+        "other-result",
+        is_bot_message=1,
+        reply_to_message_id="owner-answer:b",
+        timestamp="2026-12-20T11:30:10Z",
+    )
+    before_grace = datetime(2026, 12, 20, 11, 49, 59, tzinfo=UTC)
+    assert module.check(conn, CHAT, before_grace, {})[0] == {"wake_agent": False, "data": {}}
+    payload, _ = module.check(conn, CHAT, datetime(2026, 12, 20, 11, 51, tzinfo=UTC), {})
+    assert payload["data"]["owner_notice"].splitlines()[1:] == [
+        "• 20.12 05:30 · 👆 «Send the follow-up reminder emails» → «»"
+        + module.receipt_marker(CHAT, "owner-answer:a")
+    ]
+
+
+@pytest.mark.parametrize("content", ["[M] Maintenance card", "⏳\n• Another request"])
+def test_maintenance_and_notices_do_not_answer_owner_input(checker, monkeypatch, content):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "ask", sender="owner-id")
+    message(
+        conn,
+        "maintenance",
+        is_bot_message=1,
+        content=content,
+        reply_to_message_id="ask",
+        timestamp="2025-01-02T11:30:10Z",
+    )
+    payload, _ = module.check(conn, CHAT, NOW, {})
+    assert "what is 2 + 2?" in payload["data"]["owner_notice"]
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_owner_reaction_and_threaded_refinement_handle_request(checker, monkeypatch, follow_up):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "ask", sender="owner-id", telegram_message_id="101")
+    target = "ask"
+    if follow_up:
+        message(conn, "interruption", is_bot_message=1, timestamp="2025-01-02T11:31:00Z")
+        target = "refinement"
+        message(
+            conn,
+            target,
+            sender="owner-id",
+            reply_to_message_id="101",
+            timestamp="2025-01-02T11:32:00Z",
+        )
+    conn.execute("INSERT INTO reactions VALUES (?, ?, ?)", (target, CHAT, "bot@telegram"))
+
+    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_one_reply_handles_four_message_owner_burst(checker, monkeypatch, interrupted):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
+    stub(monkeypatch, module, [])
+    message(conn, "reply", sender="owner-id", thread_id="17", content="First request")
+    if interrupted:
+        message(conn, "interruption", is_bot_message=1)
+    for mid in ("screenshot", "typed", "follow-up"):
         message(conn, mid, sender="owner-id", thread_id="17")
     message(
         conn,
-        "unrelated",
+        "answer",
         is_bot_message=1,
-        reply_to_message_id="typed",
+        reply_to_message_id="follow-up",
         timestamp="2025-01-02T11:50:00Z",
     )
 
     payload, _ = module.check(conn, CHAT, NOW, {})
-    assert payload == {"wake_agent": False, "data": {}}
+    if interrupted:
+        assert payload["data"]["owner_notice"].splitlines()[1:] == [
+            "• 02.01 05:30 · «First request»" + module.receipt_marker(CHAT, "reply")
+        ]
+    else:
+        assert payload == {"wake_agent": False, "data": {}}
 
 
 def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(checker, monkeypatch):
@@ -335,7 +396,7 @@ def test_late_bot_reply_to_budget_leaves_typed_delivery_request_unresolved(check
     assert payload["wake_agent"] is True
     assert payload["data"]["owner_notice"].startswith("⏳\n")
     assert "Добавь доставку в смету" in payload["data"]["owner_notice"]
-    assert "Смета на ремонт" in payload["data"]["owner_notice"]
+    assert "Смета на ремонт" not in payload["data"]["owner_notice"]
     ask.assert_not_called()
 
 
@@ -402,7 +463,7 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     ["⏳", "Unresolved owner inputs", "Без ответа:", "No reply:"],
     ids=["current", "legacy", "russian", "english"],
 )
-def test_delivered_notice_counts_as_bot_post_for_newer_input(checker, monkeypatch, prefix, header):
+def test_delivered_notice_only_suppresses_its_receipted_input(checker, monkeypatch, prefix, header):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
@@ -437,7 +498,9 @@ def test_delivered_notice_counts_as_bot_post_for_newer_input(checker, monkeypatc
     )
 
     payload, _ = module.check(conn, CHAT, first_sweep.replace(minute=31), seen)
-    assert payload == {"wake_agent": False, "data": {}}
+    assert payload["data"]["owner_notice"].splitlines()[1:] == [
+        "• 02.01 05:10 · 👆 «Second request» → «»" + module.receipt_marker(CHAT, "owner-answer:b")
+    ]
 
 
 def test_owner_notice_renders_typed_message_and_bot_card_links(checker, monkeypatch):

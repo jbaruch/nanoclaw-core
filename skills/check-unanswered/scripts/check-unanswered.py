@@ -145,27 +145,37 @@ def candidates(conn, chat, now):
         rows = conn.execute(
             f"""
             WITH inbound AS (
-              SELECT *, COALESCE(sender = ?, 0) AS is_owner
+              SELECT *, julianday(timestamp) AS day, rowid AS insertion_order,
+                     COALESCE(sender = ?, 0) AS is_owner
               FROM messages
               WHERE chat_jid = ? AND is_from_me = 0 AND is_bot_message = 0
                 {gate_filter}
                 AND julianday(timestamp) > julianday(?)
                 AND julianday(timestamp) < julianday(?)
+            ),
+            bot_posts AS (
+              SELECT reply_to_message_id, content, julianday(timestamp) AS day,
+                     rowid AS insertion_order
+              FROM messages
+              WHERE chat_jid = ? AND (is_from_me = 1 OR is_bot_message = 1)
+            ),
+            bot_replies AS (
+              SELECT * FROM bot_posts
+              WHERE reply_to_message_id IS NOT NULL
+                AND substr(COALESCE(content, ''), 1, 4) <> '[M] '
+                AND NOT is_owner_notice(content)
             )
             SELECT m.id, m.sender_name, m.content, m.timestamp, m.is_owner,
                    m.reply_to_message_id, m.reply_to_message_content, {raw_text}
             FROM inbound m
             WHERE NOT EXISTS (
-                SELECT 1 FROM messages r WHERE r.chat_jid = m.chat_jid
-                  AND (r.is_from_me = 1 OR r.is_bot_message = 1)
-                  AND CASE WHEN m.is_owner THEN
-                    julianday(r.timestamp) > julianday(m.timestamp)
-                    AND julianday(r.timestamp) <= julianday(m.timestamp, ?)
-                  ELSE r.reply_to_message_id = m.id
-                    OR r.reply_to_message_id = m.telegram_message_id
-                  END
+                SELECT 1 FROM bot_replies r
+                WHERE (r.reply_to_message_id = m.id
+                       OR r.reply_to_message_id = m.telegram_message_id)
+                  AND (NOT m.is_owner
+                       OR (r.day, r.insertion_order) > (m.day, m.insertion_order))
               )
-              AND CASE WHEN m.is_owner THEN NOT EXISTS (
+              AND (NOT m.is_owner OR NOT EXISTS (
                 SELECT 1 FROM messages f WHERE f.chat_jid = m.chat_jid
                   AND f.is_from_me = 1 AND f.is_bot_message = 1
                   AND f.telegram_message_id IS NOT NULL
@@ -178,32 +188,47 @@ def candidates(conn, chat, now):
                              char(10) || 'Unresolved owner message (' || m.id || ')' ||
                              char(10)) > 0
                   )
-              )
-              ELSE NOT EXISTS (
+              ))
+              AND NOT EXISTS (
                 SELECT 1 FROM reactions r WHERE r.message_chat_jid = m.chat_jid
                   AND r.message_id = m.id AND r.reactor_jid = 'bot@telegram'
               )
-              -- A later owner message replying to this one (e.g. a voice note
-              -- refining a text) that the bot already answered or reacted to
-              -- means the request is being handled (nanoclaw-admin#1428).
+              -- A threaded refinement can cross a bot post (#1428). Otherwise
+              -- only a linked reply in the same owner burst handles earlier inputs.
               AND NOT EXISTS (
                 SELECT 1 FROM messages o WHERE o.chat_jid = m.chat_jid
                   AND o.is_from_me = 0 AND o.is_bot_message = 0
-                  AND (o.reply_to_message_id = m.id
-                       OR o.reply_to_message_id = m.telegram_message_id)
+                  AND (NOT m.is_owner OR (
+                    o.sender = m.sender
+                    AND (julianday(o.timestamp), o.rowid) > (m.day, m.insertion_order)
+                  ))
+                  AND (
+                    o.reply_to_message_id = m.id
+                    OR o.reply_to_message_id = m.telegram_message_id
+                    OR (m.is_owner AND NOT EXISTS (
+                      SELECT 1 FROM bot_posts b
+                      WHERE (b.day, b.insertion_order) > (m.day, m.insertion_order)
+                        AND (b.day, b.insertion_order) < (julianday(o.timestamp), o.rowid)
+                    ))
+                  )
                   AND (
                     EXISTS (
-                      SELECT 1 FROM messages r WHERE r.chat_jid = o.chat_jid
-                        AND (r.is_from_me = 1 OR r.is_bot_message = 1)
-                        AND (r.reply_to_message_id = o.id
+                      SELECT 1 FROM bot_replies r
+                      WHERE (r.reply_to_message_id = o.id
                              OR r.reply_to_message_id = o.telegram_message_id)
+                        AND (NOT m.is_owner
+                             OR (r.day, r.insertion_order) > (julianday(o.timestamp), o.rowid))
                     )
-                    OR EXISTS (
-                      SELECT 1 FROM reactions x WHERE x.message_chat_jid = o.chat_jid
-                        AND x.message_id = o.id AND x.reactor_jid = 'bot@telegram'
+                    OR (
+                      (o.reply_to_message_id = m.id
+                       OR o.reply_to_message_id = m.telegram_message_id)
+                      AND EXISTS (
+                        SELECT 1 FROM reactions x WHERE x.message_chat_jid = o.chat_jid
+                          AND x.message_id = o.id AND x.reactor_jid = 'bot@telegram'
+                      )
                     )
                   )
-              ) END
+              )
             ORDER BY m.is_owner DESC, julianday(m.timestamp), m.id LIMIT 50 OFFSET ?
             """,
             (
@@ -211,7 +236,7 @@ def candidates(conn, chat, now):
                 chat,
                 (now - CANDIDATE_LOOKBACK).isoformat(),
                 (now - ANSWER_GRACE).isoformat(),
-                f"+{ANSWER_GRACE.total_seconds():g} seconds",
+                chat,
                 offset,
             ),
         ).fetchall()

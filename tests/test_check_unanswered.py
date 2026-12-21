@@ -190,7 +190,7 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
         add_message(mid, sender="owner-id", reply_to_message_id="missing-card")
     add_message("typed", sender="owner-id", telegram_message_id="124")
     add_message("125", sender="owner-id")
-    ids = ["125", *taps, "typed"]
+    ids = [*taps, "typed", "125"]
     add_message("fresh", sender="owner-id", timestamp="2025-01-02T11:45:00Z")
 
     def sweep():
@@ -308,15 +308,15 @@ def test_maintenance_and_notices_do_not_answer_owner_input(checker, monkeypatch,
     assert "what is 2 + 2?" in payload["data"]["owner_notice"]
 
 
-@pytest.mark.parametrize("follow_up", [False, True])
-def test_owner_reaction_and_threaded_refinement_handle_request(checker, monkeypatch, follow_up):
+@pytest.mark.parametrize("follow_up", ["none", "reacted", "answered"])
+def test_owner_reaction_needs_a_linked_answer(checker, monkeypatch, follow_up):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     stub(monkeypatch, module, [])
     message(conn, "ask", sender="owner-id", telegram_message_id="101")
     target = "ask"
-    if follow_up:
+    if follow_up != "none":
         message(conn, "interruption", is_bot_message=1, timestamp="2025-01-02T11:31:00Z")
         target = "refinement"
         message(
@@ -328,7 +328,37 @@ def test_owner_reaction_and_threaded_refinement_handle_request(checker, monkeypa
         )
     conn.execute("INSERT INTO reactions VALUES (?, ?, ?)", (target, CHAT, "bot@telegram"))
 
-    assert module.check(conn, CHAT, NOW, {})[0] == {"wake_agent": False, "data": {}}
+    if follow_up == "answered":
+        message(conn, "answer", is_bot_message=1, reply_to_message_id=target)
+    expected = {"none": ["ask"], "reacted": ["ask", "refinement"], "answered": []}
+    assert [row["id"] for row in module.candidates(conn, CHAT, NOW)] == expected[follow_up]
+
+
+@pytest.mark.parametrize(
+    ("thread", "time", "expected"),
+    [
+        ("17", "11:34:00Z", ["owner-answer:tap"]),
+        ("18", "11:30:01Z", ["owner-answer:tap"]),
+        ("17", "11:30:00Z", []),
+    ],
+    ids=["separate-requests", "different-topics", "mixed-precision-refinement"],
+)
+def test_owner_burst_boundaries(checker, monkeypatch, thread, time, expected):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(
+        conn,
+        "owner-answer:tap",
+        sender="owner",
+        thread_id="17",
+        timestamp="2025-01-02T11:30:00.900Z",
+    )
+    message(conn, "typed", sender="owner", thread_id=thread, timestamp=f"2025-01-02T{time}")
+    message(
+        conn, "answer", is_bot_message=1, reply_to_message_id="typed", timestamp=NOW.isoformat()
+    )
+    assert [row["id"] for row in module.candidates(conn, CHAT, NOW)] == expected
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -340,8 +370,10 @@ def test_one_reply_handles_four_message_owner_burst(checker, monkeypatch, interr
     message(conn, "reply", sender="owner-id", thread_id="17", content="First request")
     if interrupted:
         message(conn, "interruption", is_bot_message=1)
-    for mid in ("screenshot", "typed", "follow-up"):
-        message(conn, mid, sender="owner-id", thread_id="17")
+    for minute, mid in zip((32, 34, 36), ("screenshot", "typed", "follow-up"), strict=True):
+        message(
+            conn, mid, sender="owner-id", thread_id="17", timestamp=f"2025-01-02T11:{minute}:00Z"
+        )
     message(
         conn,
         "answer",
@@ -406,7 +438,6 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner-id")
     ask = stub(monkeypatch, module, [])
     mid = "owner-answer:26299"
-    message(conn, mid, sender="owner-id", reply_to_message_id="26299", thread_id="topic")
     message(
         conn,
         "old-card-reply",
@@ -423,6 +454,7 @@ def test_main_tap_with_no_matching_bot_result_is_flagged_once(checker, monkeypat
         thread_id="topic",
         timestamp="2025-01-02T11:29:59Z",
     )
+    message(conn, mid, sender="owner-id", reply_to_message_id="26299", thread_id="topic")
     message(
         conn,
         "other-chat",
@@ -591,14 +623,14 @@ def test_failed_link_keeps_clipped_and_escaped_previews(checker, monkeypatch):
     notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
     assert notice.splitlines() == [
         "⏳",
-        '• 02.01 11:30 UTC · 👆 «"Yes" &amp; go &gt; back» → «Card '
-        + "y" * 55
-        + "…»"
-        + module.receipt_marker(chat, "owner-answer:missing"),
         "• 02.01 11:30 UTC · «It's &lt;review&gt; &amp; "
         + "x" * 64
         + "…»"
         + module.receipt_marker(chat, "unlinked"),
+        '• 02.01 11:30 UTC · 👆 «"Yes" &amp; go &gt; back» → «Card '
+        + "y" * 55
+        + "…»"
+        + module.receipt_marker(chat, "owner-answer:missing"),
     ]
 
 
@@ -681,10 +713,10 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
     notice = module.check(conn, chat, NOW, {})[0]["data"]["owner_notice"]
     assert notice.splitlines() == [
         "⏳",
-        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/842">«🖼»</a>'
-        + module.receipt_marker(chat, "photo"),
         '• 02.01 05:30 · <a href="https://t.me/c/1234567890/841">«Send it Friday.»</a>'
         + module.receipt_marker(chat, "reply"),
+        '• 02.01 05:30 · <a href="https://t.me/c/1234567890/842">«🖼»</a>'
+        + module.receipt_marker(chat, "photo"),
     ]
     message(
         conn,

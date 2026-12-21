@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.197 — 2026-12-21
+
+- fix(check-unanswered): require linked replies for owner requests (#179)
+
 ## 0.1.196 — 2026-12-20
 
 - fix(check-unanswered): skip messages the gate denied (#176)

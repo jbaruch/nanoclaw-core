@@ -24,7 +24,10 @@ RULE_REFERENCES = [
 
 def test_all_declared_rules_fit_the_startup_budget():
     manifest = json.loads((ROOT / ".tessl-plugin/plugin.json").read_text())
-    for path in manifest["rules"]:
+    paths = set(manifest["rules"])
+    assert paths == {path.relative_to(ROOT).as_posix() for path in (ROOT / "rules").glob("*.md")}
+    assert paths
+    for path in paths:
         assert (ROOT / path).stat().st_size <= 2000, path
 
 

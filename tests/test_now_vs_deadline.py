@@ -12,10 +12,12 @@ JSON-printer / arg-validator wrapper.
 import datetime
 import io
 import json
-import subprocess
+import runpy
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "skills/now-vs-deadline/scripts/now-vs-deadline.py"
@@ -50,14 +52,16 @@ def test_repro_future_deadline_is_not_elapsed(now_vs_deadline):
     The model called this 'already passed'; the helper must compute
     'future' / not elapsed, with ~1h49m remaining."""
     result = now_vs_deadline.compare(REPRO_NOW, REPRO_DEADLINE)
-    assert result["relation"] == "future"
-    assert result["deadline_elapsed"] is False
-    assert result["still_time_to_act"] is True
-    assert result["delta_seconds"] == 6550  # 1h 49m 10s
-    assert result["delta_text"] == "1h 49m from now"
-    assert result["now"] == "2026-06-12T13:10:50Z"
-    assert result["deadline"] == "2026-06-12T15:00:00Z"
-    assert result["error"] is None
+    assert result == {
+        "relation": "future",
+        "deadline_elapsed": False,
+        "still_time_to_act": True,
+        "delta_seconds": 6550,
+        "delta_text": "1h 49m from now",
+        "now": "2026-06-12T13:10:50Z",
+        "deadline": "2026-06-12T15:00:00Z",
+        "error": None,
+    }
 
 
 def test_past_deadline_is_elapsed(now_vs_deadline):
@@ -161,41 +165,26 @@ def test_unparseable_deadline_is_usage_error(now_vs_deadline):
     assert "could not parse" in stderr
 
 
-def test_payload_shape_is_canonical(now_vs_deadline):
-    result = now_vs_deadline.compare(REPRO_NOW, REPRO_DEADLINE)
-    assert set(result.keys()) == {
-        "now",
-        "deadline",
-        "relation",
-        "delta_seconds",
-        "delta_text",
-        "deadline_elapsed",
-        "still_time_to_act",
-        "error",
-    }
+@pytest.mark.parametrize(
+    ("deadline", "relation", "elapsed"),
+    [("2026-06-12T15:00:00Z", "future", False), ("2026-06-12T13:00:00Z", "past", True)],
+)
+def test_cli_emits_single_line_json(monkeypatch, capsys, deadline, relation, elapsed):
+    class FixedClock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            local = REPRO_NOW.astimezone(tz)
+            return local.replace(tzinfo=None) if tz is None else local
 
-
-def test_cli_emits_single_line_json_against_real_clock():
-    """The CLI reads the real system clock (it deliberately does not
-    accept a `--now` override — the agent must never supply `now`). A
-    far-future deadline is 'future' and a far-past one is 'past' no
-    matter when the test runs, so the assertion stays deterministic
-    while still exercising the real-clock path end to end."""
-    future = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), "--deadline", "2999-01-01T00:00:00Z"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert future.stdout.endswith("\n")
-    payload = json.loads(future.stdout)
-    assert payload["relation"] == "future"
-    assert payload["deadline_elapsed"] is False
-
-    past = subprocess.run(
-        [sys.executable, str(SCRIPT_PATH), "--deadline", "2000-01-01T00:00:00Z"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(past.stdout)["relation"] == "past"
+    monkeypatch.setattr(datetime, "datetime", FixedClock)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT_PATH), "--deadline", deadline])
+    with pytest.raises(SystemExit) as status:
+        runpy.run_path(str(SCRIPT_PATH), run_name="__main__")
+    assert status.value.code == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.endswith("\n") and len(output.out.splitlines()) == 1
+    payload = json.loads(output.out)
+    assert payload["now"] == "2026-06-12T13:10:50Z"
+    assert payload["relation"] == relation
+    assert payload["deadline_elapsed"] is elapsed

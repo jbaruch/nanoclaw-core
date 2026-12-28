@@ -154,6 +154,7 @@ def test_main_local_date_crosses_midnight(read_current_tz, capsys):
     assert payload["local_now"] == "2026-09-10T00:31:00-05:00"
     assert payload["local_date"] == "2026-09-10"
     code, payload, _ = _run(module, capsys, "--now", "2026-09-10T04:31:00Z")
+    assert code == 0
     assert payload["local_date"] == "2026-09-09"
 
 
@@ -175,6 +176,7 @@ def test_main_exits_1_when_store_file_missing(read_current_tz, tmp_path, monkeyp
     assert code == 1
     assert payload["available"] is False
     assert "cannot read tz_state" in err
+    assert not (tmp_path / "missing.db").exists()
 
 
 def test_main_exits_1_when_tz_state_table_missing(read_current_tz, tmp_path, monkeypatch, capsys):

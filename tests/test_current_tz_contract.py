@@ -3,6 +3,8 @@
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import Mock
+from urllib.parse import unquote, urlsplit
 
 from .conftest import _load
 
@@ -13,7 +15,15 @@ HELPER = "skills/current-tz/scripts/read-current-tz.py"
 def test_current_tz_ignores_inherited_db_override(monkeypatch, tmp_path):
     monkeypatch.setenv("NANOCLAW_DB", str(tmp_path / "alternate.db"))
     reader = _load("current_tz_fixed_source", HELPER)
-    assert reader.DB_PATH == "/workspace/store/messages.db"
+
+    # Observe the database actually opened. Never touch the host mount.
+    connect = Mock(side_effect=sqlite3.OperationalError("fixture database unavailable"))
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    assert reader.main(["--now", "2026-10-27T12:00:00Z"]) == 1
+    database = str(connect.call_args.args[0])
+    if database.startswith("file:") and connect.call_args.kwargs.get("uri"):
+        database = unquote(urlsplit(database).path)
+    assert Path(database) == Path("/workspace/store/messages.db")
 
 
 def test_named_provider_contract_and_helper_reference_are_co_shipped():
@@ -40,7 +50,7 @@ def test_declared_reader_emits_real_json_without_changing_the_fixture_store(
     with sqlite3.connect(database) as connection:
         connection.execute(
             "INSERT INTO tz_state(id,current_tz,home_tz,schema_version) VALUES(1,?,?,?)",
-            ("America/New_York", "Europe/London", owner.SUPPORTED_TZ_STATE_SCHEMA_VERSION),
+            ("America/New_York", "Europe/London", 4),
         )
     before = database.read_bytes()
     assert owner.main(["--now", "2026-10-27T12:00:00Z"]) == 0

@@ -24,6 +24,10 @@ CHAT = "tg:-100"
 @pytest.fixture
 def checker(tmp_path, monkeypatch):
     module = _load("check_unanswered", "skills/check-unanswered/scripts/check-unanswered.py")
+    monkeypatch.delenv("NANOCLAW_IS_MAIN", raising=False)
+    monkeypatch.delenv("NANOCLAW_OWNER_SENDER_ID", raising=False)
+    monkeypatch.setenv("JEV_CLIENT_PATH", str(tmp_path / "no-live-client"))
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 0.0))
     db = tmp_path / "messages.db"
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
@@ -1020,13 +1024,20 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
     home = tmp_path / "home"
     monkeypatch.setattr(module.Path, "home", lambda: home)
     monkeypatch.delenv("JEV_CLIENT_PATH", raising=False)
-    content = "class JevUnavailable(Exception): pass\ndef ask(*args, **kwargs): return {}\n"
+
+    def client(choice):
+        return (
+            "class JevUnavailable(Exception): pass\n"
+            "def ask(*args, **kwargs):\n"
+            f"    return {{'drop': {{'choice': {choice!r}, 'confidence': 0.9}}}}\n"
+        )
+
     installed = home / ".codex/skills/acr__jbaruch__coding-policy__jev/jev-client.py"
     installed.parent.mkdir(parents=True)
-    installed.write_text(content)
+    installed.write_text(client("addressed_inline"))
     pinned = tmp_path / "pinned.py"
     if pin == "regular":
-        pinned.write_text(content)
+        pinned.write_text(client("no_request"))
     elif pin == "symlink":
         pinned.symlink_to(installed)
     elif pin == "parent":
@@ -1034,12 +1045,15 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
         linked.symlink_to(installed.parent, target_is_directory=True)
         pinned = linked / installed.name
     elif pin == "relative":
+        monkeypatch.chdir(tmp_path)
         pinned = module.Path("pinned.py")
+        pinned.write_text(client("no_request"))
     if pin != "absent":
         monkeypatch.setenv("JEV_CLIENT_PATH", str(pinned))
 
     if pin in {"absent", "regular"}:
-        assert module.load_jev().__file__ == str(installed if pin == "absent" else pinned)
+        expected = "addressed_inline" if pin == "absent" else "no_request"
+        assert module.classify({}) == (expected, 0.9)
     else:
         message(conn)
         payload, seen = module.check(conn, CHAT, NOW, {})
@@ -1210,8 +1224,10 @@ def test_main_infrastructure_errors_never_wake_or_create_a_db(
     captured = capsys.readouterr()
     assert json.loads(captured.out)["wake_agent"] is False
     assert "verify native" in captured.err
-    assert "private malformed" not in captured.err
-    assert not (tmp_path / "missing.db").exists()
+    if failure == "state_json":
+        assert "private malformed" not in captured.out + captured.err
+    if failure == "missing_db":
+        assert not (tmp_path / "missing.db").exists()
 
 
 def test_main_migrates_all_v1_seen_values_without_repeating_review(checker, monkeypatch, capsys):

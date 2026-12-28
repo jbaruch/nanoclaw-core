@@ -10,6 +10,18 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/acr-release-intent.py"
 
 
+def git_env(home: Path) -> dict[str, str]:
+    return {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_DATE": "2025-01-01T00:00:00Z",
+        "GIT_COMMITTER_DATE": "2025-01-01T00:00:00Z",
+    }
+
+
 @pytest.mark.parametrize(
     ("candidate", "expected"),
     [
@@ -22,17 +34,11 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/acr-release-inte
         ("version: 0.1.181\nversion: 0.1.182\n", "must declare one top-level numeric version"),
     ],
 )
-def test_release_intent(tmp_path, monkeypatch, candidate, expected):
-    for name in list(os.environ):
-        if name.startswith("GIT_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
-    monkeypatch.setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
+def test_release_intent(tmp_path, candidate, expected):
+    env = git_env(tmp_path)
 
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+        return subprocess.check_output(["git", *args], cwd=tmp_path, env=env, text=True).strip()
 
     git("init", "-q")
     git("config", "user.name", "Fixture")
@@ -52,7 +58,7 @@ def test_release_intent(tmp_path, monkeypatch, candidate, expected):
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
         cwd=tmp_path,
-        env={**os.environ, "BEFORE": before, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)},
+        env={**env, "BEFORE": before, "SOURCE_COMMIT": source, "GITHUB_OUTPUT": str(output)},
         capture_output=True,
         text=True,
         check=False,

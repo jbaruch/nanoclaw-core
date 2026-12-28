@@ -3,6 +3,8 @@
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import Mock
+from urllib.parse import unquote, urlsplit
 
 from .conftest import _load
 
@@ -10,19 +12,18 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPER = "skills/current-tz/scripts/read-current-tz.py"
 
 
-def test_current_tz_ignores_inherited_db_override(monkeypatch, tmp_path, capsys):
+def test_current_tz_ignores_inherited_db_override(monkeypatch, tmp_path):
     monkeypatch.setenv("NANOCLAW_DB", str(tmp_path / "alternate.db"))
     reader = _load("current_tz_fixed_source", HELPER)
 
     # Observe the database actually opened. Never touch the host mount.
-    def unavailable(database, **kwargs):
-        raise sqlite3.OperationalError(
-            f"fixture cannot open {str(database).removeprefix('file:').split('?')[0]}"
-        )
-
-    monkeypatch.setattr(sqlite3, "connect", unavailable)
+    connect = Mock(side_effect=sqlite3.OperationalError("fixture database unavailable"))
+    monkeypatch.setattr(sqlite3, "connect", connect)
     assert reader.main(["--now", "2026-10-27T12:00:00Z"]) == 1
-    assert "fixture cannot open /workspace/store/messages.db" in capsys.readouterr().err
+    database = str(connect.call_args.args[0])
+    if database.startswith("file:") and connect.call_args.kwargs.get("uri"):
+        database = unquote(urlsplit(database).path)
+    assert Path(database) == Path("/workspace/store/messages.db")
 
 
 def test_named_provider_contract_and_helper_reference_are_co_shipped():

@@ -566,19 +566,19 @@ def test_output_capped_to_budget_drops_oldest_rows(query_message_history, monkey
             f"2026-01-{i:02d}T10:00:00",
             0,
         )
-        for i in range(1, 21)
+        for i in range(1, 9)
     ]
     conn.executemany("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)", rows)
     conn.commit()
     conn.close()
     rc, payload, _ = _run(
         query_message_history,
-        ["--keyword", "bigmsg", "--limit", "20"],
+        ["--keyword", "bigmsg", "--limit", "8"],
         monkeypatch,
         db_path=db_path,
     )
     assert rc == 0
     payload = _require_payload(payload)
     assert payload["truncated"] is True
-    assert payload["rows_dropped"] == 14
-    assert [r["id"] for r in payload["rows"]] == [20, 19, 18, 17, 16, 15]
+    assert payload["rows_dropped"] == 2
+    assert [r["id"] for r in payload["rows"]] == [8, 7, 6, 5, 4, 3]

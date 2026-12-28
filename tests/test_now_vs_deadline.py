@@ -173,7 +173,8 @@ def test_cli_emits_single_line_json(monkeypatch, capsys, deadline, relation, ela
     class FixedClock(datetime.datetime):
         @classmethod
         def now(cls, tz=None):
-            return REPRO_NOW.astimezone(tz)
+            local = REPRO_NOW.astimezone(tz)
+            return local.replace(tzinfo=None) if tz is None else local
 
     monkeypatch.setattr(datetime, "datetime", FixedClock)
     monkeypatch.setattr(sys, "argv", [str(SCRIPT_PATH), "--deadline", deadline])

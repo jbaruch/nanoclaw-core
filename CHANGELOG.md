@@ -1,5 +1,9 @@
 # Changelog
 
+### Core release checks
+
+- Align the ACR and Tessl versions and fail the test suite when they differ.
+
 ## 0.1.200 — 2026-12-28
 
 - test(core): audit test outcomes and run pytest in parallel (#182)

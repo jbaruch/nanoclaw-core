@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.201
+
+- Bring ACR up to date with the parallel test suite from #182 and check that both plugin manifests declare the same version.
+
 ## 0.1.199
 
 - Correct the host migration for `messages.gate_verdict` to 047 in the check-unanswered schema reference.

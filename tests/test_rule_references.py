@@ -31,6 +31,15 @@ def test_all_declared_rules_fit_the_startup_budget():
         assert (ROOT / path).stat().st_size <= 2000, path
 
 
+def test_acr_and_tessl_versions_match():
+    tessl = json.loads((ROOT / ".tessl-plugin/plugin.json").read_text())
+    acr = (ROOT / "agent-plugin.yaml").read_text()
+    versions = re.findall(
+        r"""^version:[ \t]*['"]?([\d.]+)['"]?[ \t]*(?:#.*)?$""", acr, re.MULTILINE
+    )
+    assert versions == [tessl["version"]]
+
+
 def test_acr_artifact_ids_are_unique_across_rules_and_skills():
     manifest = (ROOT / "agent-plugin.yaml").read_text()
     ids = re.findall(r"^    - id: (\S+)$", manifest, re.MULTILINE)

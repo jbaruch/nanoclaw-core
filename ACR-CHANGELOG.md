@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.199
+
+- Correct the host migration for `messages.gate_verdict` to 047 in the check-unanswered schema reference.
+
 ## 0.1.197
 
 - Match Tessl’s reply detection, replay behavior, and rules for scheduled tasks that skip SOUL.md.

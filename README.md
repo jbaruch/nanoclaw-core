@@ -86,6 +86,8 @@ See [CHANGELOG.md](CHANGELOG.md) for version history.
 
 ## Development dependencies
 
+In a virtual environment, run `python -m pip install -r requirements-dev.txt` and then `python -m pytest`. Local runs default to two workers.
+
 Renovate is this repo's only dependency scanner, configured in [renovate.json](https://github.com/jbaruch/nanoclaw-core/blob/main/renovate.json). Its native [pip requirements](https://docs.renovatebot.com/modules/manager/pip_requirements/) and [GitHub Actions](https://docs.renovatebot.com/modules/manager/github-actions/) managers cover `requirements-dev.txt` and `.github/workflows/`. It runs in full mode, with regular updates scheduled before 06:00 UTC on Mondays and at most five concurrent regular-update PRs. When enabled, [vulnerability alerts](https://docs.renovatebot.com/configuration-options/#vulnerabilityalerts) bypass that schedule and limit. Minor, patch and digest updates share one PR; major updates open PRs automatically. Dependency commits use `chore(deps)`.
 
 `tessl.json` declares this repo's dev-time plugin dependencies.

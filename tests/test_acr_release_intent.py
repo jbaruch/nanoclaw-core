@@ -15,14 +15,19 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/acr-release-inte
     [
         ("version: 0.1.181\n", "requested=true\n"),
         ('"version": 0.1.181\n', "requested=true\n"),
-        ('version: 0.1.181\n"version": 0.1.182\n', None),
+        ('version: 0.1.181\n"version": 0.1.182\n', "must declare one top-level numeric version"),
         ("version: '0.1.180' # explicit\n", "requested=false\n"),
-        ("version: 0.1.179\n", None),
-        ("version: latest\n", None),
-        ("version: 0.1.181\nversion: 0.1.182\n", None),
+        ("version: 0.1.179\n", "must increase"),
+        ("version: latest\n", "must declare one top-level numeric version"),
+        ("version: 0.1.181\nversion: 0.1.182\n", "must declare one top-level numeric version"),
     ],
 )
-def test_release_intent(tmp_path, candidate, expected):
+def test_release_intent(tmp_path, monkeypatch, candidate, expected):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
+
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
 
@@ -38,6 +43,8 @@ def test_release_intent(tmp_path, candidate, expected):
 
     before = commit("version: 0.1.180\n")
     source = commit(candidate)
+    # A dirty manifest must never stand in for the proposed commit.
+    (tmp_path / "agent-plugin.yaml").write_text("version: 9.9.9\n")
     output = tmp_path / "output"
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
@@ -47,8 +54,9 @@ def test_release_intent(tmp_path, candidate, expected):
         text=True,
         check=False,
     )
-    if expected is None:
+    if not expected.startswith("requested="):
         assert result.returncode != 0
+        assert expected in result.stderr
         assert not output.exists()
     else:
         assert result.returncode == 0, result.stderr

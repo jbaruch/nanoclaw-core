@@ -41,4 +41,5 @@ jobs:
         run: python -m pyright --warnings skills/ tests/ .github/scripts/acr-release-intent.py
 
       - name: Pytest
-        run: python -m pytest
+        # Private runners grant two CPUs and public runners grant four.
+        run: python -m pytest -n ${{ github.event.repository.private && 2 || 4 }}

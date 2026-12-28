@@ -95,6 +95,7 @@ def _run(
     with redirect_stdout(out), redirect_stderr(err):
         rc = module.main(argv)
     stdout = out.getvalue()
+    assert len(stdout.encode("utf-8")) <= 25_000
     payload = json.loads(stdout) if stdout.strip() else None
     return rc, payload, err.getvalue()
 
@@ -254,10 +255,9 @@ def test_keyword_underscore_wildcard_is_escaped(query_message_history, monkeypat
 def test_keyword_percent_wildcard_is_escaped(query_message_history, monkeypatch, tmp_path):
     db_path = str(tmp_path / "db.sqlite")
     _populate_db(db_path)
-    # `%doe` — without escape, `%` in the bound value is "match
-    # anything", so any row containing `doe` matches. With escape,
-    # only rows containing the literal substring `%doe` match — and
-    # the fixture has none, so the result is empty.
+    # Include the literal alongside the john_doe and johnXdoe near misses.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE messages SET content = 'john%doe' WHERE id = 3")
     rc, payload, _ = _run(
         query_message_history,
         ["--keyword", "%doe"],
@@ -266,11 +266,7 @@ def test_keyword_percent_wildcard_is_escaped(query_message_history, monkeypatch,
     )
     assert rc == 0
     payload = _require_payload(payload)
-    assert payload["rows"] == [], (
-        f"Expected empty result for literal `%doe` (no row contains it), "
-        f"got {[r['id'] for r in payload['rows']]}. The `%` wildcard is "
-        f"not being escaped."
-    )
+    assert [row["id"] for row in payload["rows"]] == [3]
 
 
 def test_limit_caps_results(query_message_history, monkeypatch, tmp_path):
@@ -301,6 +297,7 @@ def test_db_missing_returns_canonical_error(query_message_history, monkeypatch, 
         db_path=str(bogus),
     )
     assert rc == 1
+    assert not bogus.exists()
     assert "DB access failed" in stderr
     payload = _require_payload(payload)
     assert payload["rows"] == []
@@ -363,17 +360,18 @@ def test_payload_shape_is_canonical_on_success(query_message_history, monkeypatc
     assert payload["chat_jid"] == "chatA"
     assert payload["truncated"] is False
     assert payload["rows_dropped"] == 0
-    if payload["rows"]:
-        assert set(payload["rows"][0].keys()) == {
-            "id",
-            "timestamp",
-            "sender_name",
-            "content",
-            "is_from_me",
-            "content_truncated",
-        }
-        assert isinstance(payload["rows"][0]["is_from_me"], bool)
-        assert payload["rows"][0]["content_truncated"] is False
+    assert [r["id"] for r in payload["rows"]] == [5, 2, 1]
+    assert set(payload["rows"][0].keys()) == {
+        "id",
+        "timestamp",
+        "sender_name",
+        "content",
+        "is_from_me",
+        "content_truncated",
+    }
+    assert payload["rows"][0]["is_from_me"] is True
+    assert payload["rows"][1]["is_from_me"] is False
+    assert payload["rows"][0]["content_truncated"] is False
 
 
 def test_negative_offset_is_usage_error(query_message_history, monkeypatch):
@@ -391,7 +389,7 @@ def test_offset_beyond_sqlite_int_range_is_usage_error(query_message_history, mo
     # with no JSON. The script must reject it as a usage error, and
     # must not echo the arbitrarily long digit string back.
     module = query_message_history
-    huge = str(module.SQLITE_MAX_INT + 1)
+    huge = str(2**63)
     rc, payload, stderr = _run(module, ["--keyword", "x", "--offset", huge], monkeypatch)
     assert rc == 2
     assert payload is None
@@ -479,14 +477,6 @@ def test_error_path_payload_is_capped_too(query_message_history, monkeypatch):
     )
     assert rc == 1
     payload = _require_payload(payload)
-    raw = json.dumps(payload)
-    # +1 budgets print()'s trailing newline — the contract bounds the
-    # full stdout tool result, matching cap_payload's size().
-    assert len(raw.encode("utf-8")) + 1 <= module.MAX_OUTPUT_BYTES, (
-        f"Error-path stdout is {len(raw.encode('utf-8')) + 1} bytes with "
-        f"newline — exceeds MAX_OUTPUT_BYTES ({module.MAX_OUTPUT_BYTES}). "
-        f"Error paths must honor the tool-result budget too."
-    )
     assert len(payload["query"]["keyword"]) == module.ENVELOPE_FIELD_CHARS
     # A clipped envelope field is a truncation — the flag must say so.
     assert payload["truncated"] is True
@@ -508,8 +498,6 @@ def test_giant_chat_jid_is_clipped_in_envelope(query_message_history, monkeypatc
     )
     assert rc == 1
     payload = _require_payload(payload)
-    raw = json.dumps(payload)
-    assert len(raw.encode("utf-8")) + 1 <= module.MAX_OUTPUT_BYTES
     assert len(payload["chat_jid"]) == module.ENVELOPE_FIELD_CHARS
     assert payload["truncated"] is True
 
@@ -568,9 +556,7 @@ def test_output_capped_to_budget_drops_oldest_rows(query_message_history, monkey
             is_from_me INTEGER
         )"""
     )
-    # 20 rows of ~3900 chars each: under the per-row clip, but ~78 KB
-    # total — far over MAX_OUTPUT_BYTES. The cap must drop oldest rows
-    # (lowest timestamps) and keep the newest.
+    # Six rows fit the 25 KB budget. Keep enough overflow to exercise repeated eviction.
     rows = [
         (
             i,
@@ -593,22 +579,6 @@ def test_output_capped_to_budget_drops_oldest_rows(query_message_history, monkey
     )
     assert rc == 0
     payload = _require_payload(payload)
-    module = query_message_history
-    raw = json.dumps(payload)
-    # +1 budgets print()'s trailing newline — the contract bounds the
-    # full stdout tool result, matching cap_payload's size().
-    assert len(raw.encode("utf-8")) + 1 <= module.MAX_OUTPUT_BYTES, (
-        f"Serialized stdout is {len(raw.encode('utf-8')) + 1} bytes with "
-        f"newline — exceeds MAX_OUTPUT_BYTES ({module.MAX_OUTPUT_BYTES}). "
-        f"The output cap is not enforcing the rules/query-size-limits.md budget."
-    )
     assert payload["truncated"] is True
-    assert payload["rows_dropped"] > 0
-    assert len(payload["rows"]) + payload["rows_dropped"] == 20
-    # Newest-first ordering preserved; drops came off the oldest tail.
-    kept_ids = [r["id"] for r in payload["rows"]]
-    assert kept_ids == sorted(kept_ids, reverse=True)
-    assert kept_ids[0] == 20, (
-        f"Newest row (id=20) must survive the cap; kept ids: {kept_ids}. "
-        f"Rows must drop oldest-first."
-    )
+    assert payload["rows_dropped"] == 14
+    assert [r["id"] for r in payload["rows"]] == [20, 19, 18, 17, 16, 15]

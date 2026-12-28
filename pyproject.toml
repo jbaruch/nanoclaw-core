@@ -1,6 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+addopts = "-n 2 -ra --strict-markers"
 
 [tool.ruff]
 # Scoped to tests/ until plugin-wide adoption is decided in a separate PR

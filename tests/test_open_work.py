@@ -157,8 +157,8 @@ def test_unwritable_location_exits_1(queue, tmp_path):
 
 def test_no_temp_files_are_left_behind(queue, tmp_path):
     run, state_file = queue
-    run("add", "work")
-    run("done", "1")
+    assert run("add", "work")[0] == 0
+    assert run("done", "1")[0] == 0
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         state_file.name,
         state_file.name + ".lock",

@@ -26,17 +26,15 @@ adapter-specific variable or the shell working directory. See the
 
 ## Core publication
 
-To release Core to ACR, raise `version` in both `agent-plugin.yaml` and
-`.tessl-plugin/plugin.json` to the same value
-in a reviewed PR and record the release in [ACR-CHANGELOG.md](ACR-CHANGELOG.md).
-Choose an unused version higher than both manifests and both published versions.
-Tessl's automated stamps go in `CHANGELOG.md`.
-After the shared tests pass, ACR publishes the exact commit from that `main`
-push. A same-version push, including edits elsewhere in the manifest, does not
-build or publish ACR, and creating or recreating `main` does not trigger an ACR
-release. Tessl still auto-bumps and stamps its changelog. Its bookkeeping can
-update the ACR manifest without creating an ACR release, and the ACR job does
-not wait for Tessl.
+To release Core, raise `version` in both `agent-plugin.yaml` and
+`.tessl-plugin/plugin.json` to the same unused version above both manifests and
+both published versions. Record it in [ACR-CHANGELOG.md](ACR-CHANGELOG.md) and
+[CHANGELOG.md](CHANGELOG.md) in the same reviewed PR.
+
+On a push to an existing `main` branch, the release gate checks for an ACR
+version increase and verifies that the new Tessl version matches. After tests
+pass, ACR and Tessl independently publish that commit at the declared version.
+Same-version pushes and manual dispatches run tests only.
 
 If ACR fails after pushing the tag, check that the remote tag resolves to the
 original run's commit and that there is no GitHub release for it. Rerun only

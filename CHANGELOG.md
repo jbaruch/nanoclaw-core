@@ -1,8 +1,8 @@
 # Changelog
 
-### Core release checks
+## 0.1.201
 
-- Align the ACR and Tessl versions and fail the test suite when they differ.
+- Publish Core to ACR and Tessl at the version declared in the release PR.
 
 ## 0.1.200 — 2026-12-28
 

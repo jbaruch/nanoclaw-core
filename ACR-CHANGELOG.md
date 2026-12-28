@@ -2,7 +2,7 @@
 
 ## 0.1.201
 
-- Bring ACR up to date with the parallel test suite from #182 and check that both plugin manifests declare the same version.
+- Bring ACR up to date with the parallel test suite from #182 and publish both channels together on an explicit version increase.
 
 ## 0.1.199
 

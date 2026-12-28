@@ -1,5 +1,6 @@
 """Exercise the release gate against exact Git manifest revisions."""
 
+import json
 import os
 import subprocess
 import sys
@@ -23,18 +24,27 @@ def git_env(home: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize(
-    ("candidate", "expected"),
+    ("candidate", "tessl", "expected"),
     [
-        ("version: 0.1.181\n", "requested=true\n"),
-        ('"version": 0.1.181\n', "requested=true\n"),
-        ('version: 0.1.181\n"version": 0.1.182\n', "must declare one top-level numeric version"),
-        ("version: '0.1.180' # explicit\n", "requested=false\n"),
-        ("version: 0.1.179\n", "must increase"),
-        ("version: latest\n", "must declare one top-level numeric version"),
-        ("version: 0.1.181\nversion: 0.1.182\n", "must declare one top-level numeric version"),
+        ("version: 0.1.181\n", "0.1.181", "requested=true\n"),
+        ('"version": 0.1.181\n', "0.1.181", "requested=true\n"),
+        (
+            'version: 0.1.181\n"version": 0.1.182\n',
+            "0.1.181",
+            "must declare one top-level numeric version",
+        ),
+        ("version: '0.1.180' # explicit\n", "0.1.181", "requested=false\n"),
+        ("version: 0.1.181\n", "0.1.180", "must match"),
+        ("version: 0.1.179\n", "0.1.181", "must increase"),
+        ("version: latest\n", "0.1.181", "must declare one top-level numeric version"),
+        (
+            "version: 0.1.181\nversion: 0.1.182\n",
+            "0.1.181",
+            "must declare one top-level numeric version",
+        ),
     ],
 )
-def test_release_intent(tmp_path, candidate, expected):
+def test_release_intent(tmp_path, candidate, tessl, expected):
     env = git_env(tmp_path)
 
     def git(*args):
@@ -51,7 +61,12 @@ def test_release_intent(tmp_path, candidate, expected):
         return git("rev-parse", "HEAD")
 
     before = commit("version: 0.1.180\n")
+    (tmp_path / ".tessl-plugin").mkdir()
+    plugin = tmp_path / ".tessl-plugin/plugin.json"
+    plugin.write_text(json.dumps({"version": tessl}))
+    git("add", ".tessl-plugin/plugin.json")
     source = commit(candidate)
+    plugin.write_text(json.dumps({"version": "9.9.9"}))
     # A dirty manifest must never stand in for the proposed commit.
     (tmp_path / "agent-plugin.yaml").write_text("version: 9.9.9\n")
     output = tmp_path / "output"

@@ -26,7 +26,7 @@ def git_env(home: Path) -> dict[str, str]:
     ("candidate", "expected"),
     [
         ("version: 0.1.181\n", "requested=true\n"),
-        ('"version": 0.1.181\n', "requested=true\n"),
+        ('"version": 0.1.1000\n', "requested=true\n"),
         ('version: 0.1.181\n"version": 0.1.182\n', "must declare one top-level numeric version"),
         ("version: '0.1.180' # explicit\n", "requested=false\n"),
         ("version: 0.1.179\n", "must increase"),

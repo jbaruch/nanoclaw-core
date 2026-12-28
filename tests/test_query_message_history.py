@@ -468,7 +468,7 @@ def test_error_path_payload_is_capped_too(query_message_history, monkeypatch):
     # the envelope clip (ENVELOPE_FIELD_CHARS) must keep the output
     # within budget anyway.
     module = query_message_history
-    giant_keyword = "k" * (3 * module.MAX_OUTPUT_BYTES)
+    giant_keyword = "needle:" + "k" * 25_000
     rc, payload, _stderr = _run(
         module,
         ["--keyword", giant_keyword],
@@ -477,7 +477,7 @@ def test_error_path_payload_is_capped_too(query_message_history, monkeypatch):
     )
     assert rc == 1
     payload = _require_payload(payload)
-    assert len(payload["query"]["keyword"]) == module.ENVELOPE_FIELD_CHARS
+    assert payload["query"]["keyword"] == giant_keyword[:500]
     # A clipped envelope field is a truncation — the flag must say so.
     assert payload["truncated"] is True
 
@@ -489,16 +489,17 @@ def test_giant_chat_jid_is_clipped_in_envelope(query_message_history, monkeypatc
     # DB-error path.
     module = query_message_history
     bogus = tmp_path / "no-such-db.sqlite"
+    giant_chat = "chat:" + "j" * 25_000
     rc, payload, _stderr = _run(
         module,
         ["--keyword", "x"],
         monkeypatch,
         db_path=str(bogus),
-        chat_jid="j" * (2 * module.MAX_OUTPUT_BYTES),
+        chat_jid=giant_chat,
     )
     assert rc == 1
     payload = _require_payload(payload)
-    assert len(payload["chat_jid"]) == module.ENVELOPE_FIELD_CHARS
+    assert payload["chat_jid"] == giant_chat[:500]
     assert payload["truncated"] is True
 
 
@@ -515,11 +516,10 @@ def test_oversized_content_is_clipped_per_row(query_message_history, monkeypatch
             is_from_me INTEGER
         )"""
     )
-    # One row whose content exceeds the per-row clip: a 6000-char wall
-    # around a matchable keyword.
+    content = "wall" + "x" * 3996 + "!"
     conn.execute(
         "INSERT INTO messages VALUES (1, 'chatA', 'Alice (@alice)', ?, '2026-01-01T10:00:00', 0)",
-        ("wall " + "x" * 6000,),
+        (content,),
     )
     conn.commit()
     conn.close()
@@ -531,13 +531,9 @@ def test_oversized_content_is_clipped_per_row(query_message_history, monkeypatch
     )
     assert rc == 0
     payload = _require_payload(payload)
-    module = query_message_history
     assert len(payload["rows"]) == 1
     row = payload["rows"][0]
-    assert len(row["content"]) == module.PER_ROW_CONTENT_CHARS, (
-        f"Expected content clipped to PER_ROW_CONTENT_CHARS "
-        f"({module.PER_ROW_CONTENT_CHARS}), got {len(row['content'])} chars."
-    )
+    assert row["content"] == content[:4000]
     assert row["content_truncated"] is True
     assert payload["truncated"] is True
     assert payload["rows_dropped"] == 0

@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.197
+
+- Match Tessl’s reply detection, replay behavior, and rules for scheduled tasks that skip SOUL.md.
+
 ## 0.1.183 — 2026-12-13
 
 - Add offline replay inputs for the proposed check-unanswered classifier. Keep the deployed cadence behavior.

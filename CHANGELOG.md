@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.200 — 2026-12-28
+
+- test(core): audit test outcomes and run pytest in parallel (#182)
+
 ## 0.1.199 — 2026-12-28
 
 - docs(check-unanswered): cite migration 047 for messages.gate_verdict (#181)

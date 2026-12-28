@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.198 — 2026-12-28
+
+- chore(release): bring Core ACR up to Tessl 0.1.197 (#180)
+
 ## 0.1.197 — 2026-12-21
 
 - fix(check-unanswered): require linked replies for owner requests (#179)

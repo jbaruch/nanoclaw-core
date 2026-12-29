@@ -691,6 +691,9 @@ def test_installed_precheck_renders_one_local_notice(checker, monkeypatch, tmp_p
             return real_run(argv, **kwargs)
         reader = _load("installed_current_tz", argv[1])
         monkeypatch.setattr(reader, "DB_PATH", conn.execute("PRAGMA database_list").fetchone()[2])
+        clock = Mock(wraps=datetime)
+        clock.now.return_value = NOW
+        monkeypatch.setattr(reader, "datetime", clock)
         with redirect_stdout(StringIO()) as stdout:
             assert reader.main(argv[2:]) == 0
         return subprocess.CompletedProcess(argv, 0, stdout.getvalue())
@@ -1097,7 +1100,20 @@ def test_jev_budget_defers_unseen_candidates_and_keeps_cached_results(checker, m
     )
 
     monkeypatch.setattr(module, "CLASSIFY_BUDGET_SECONDS", default_budget)
-    module.check(conn, CHAT, NOW, seen)
+    clock = 100.0
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock)
+
+    def classify(state):
+        nonlocal clock
+        clock += default_budget
+        return ask(state)
+
+    monkeypatch.setattr(module, "classify", classify)
+    payload, seen = module.check(conn, CHAT, NOW, seen)
+    assert [row["id"] for row in payload["data"]["messages"]] == ["a"]
+    assert seen == {"cached": "cant_tell", "a": "cant_tell"}
+    _, seen = module.check(conn, CHAT, NOW, seen)
+    assert seen == {"cached": "cant_tell", "a": "cant_tell", "b": "addressed_inline"}
     assert ask.call_count == 2
     assert [call.args[0]["candidate"]["id"] for call in ask.call_args_list] == ["a", "b"]
 

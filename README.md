@@ -31,10 +31,10 @@ To release Core, raise `version` in both `agent-plugin.yaml` and
 both published versions. Record it in [ACR-CHANGELOG.md](ACR-CHANGELOG.md) and
 [CHANGELOG.md](CHANGELOG.md) in the same reviewed PR.
 
-On a push to an existing `main` branch, the release gate checks for an ACR
-version increase and verifies that the new Tessl version matches. After tests
-pass, ACR and Tessl independently publish that commit at the declared version.
-Same-version pushes and manual dispatches run tests only.
+The PR check compares the proposed merge with its first parent. Both manifests
+must agree and exceed both previous versions. A push to an existing `main`
+rechecks the change against the previous tip. After tests pass, ACR and Tessl
+publish the same commit independently. Manual dispatches run tests only.
 
 If ACR fails after pushing the tag, check that the remote tag resolves to the
 original run's commit and that there is no GitHub release for it. Rerun only

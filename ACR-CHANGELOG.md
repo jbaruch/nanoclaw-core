@@ -1,8 +1,12 @@
 # Core ACR changelog
 
-## 0.1.201
+## 0.1.204 — 2026-12-29
 
-- Bring ACR up to date with the parallel test suite from #182 and publish both channels together on an explicit version increase.
+- Publish ACR and Tessl at the reviewed version after checking both manifests in PRs (#183).
+
+## 0.1.202 — 2026-12-29
+
+- fix(current-tz): clarify when a local time can be compared
 
 ## 0.1.199
 

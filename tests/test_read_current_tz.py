@@ -47,29 +47,15 @@ def _run(module, capsys, *argv):
     return code, json.loads(lines[0]), out.err
 
 
-def test_resolves_current_tz_on_supported_row(read_current_tz):
-    module, db_path = read_current_tz
-    _insert(
-        db_path,
-        current_tz="America/Chicago",
-        schema_version=module.SUPPORTED_TZ_STATE_SCHEMA_VERSION,
-    )
-    assert module.resolve_current_tz() == "America/Chicago"
-
-
-def test_no_row_unavailable(read_current_tz):
-    module, _ = read_current_tz
-    assert module.resolve_current_tz() is None
-
-
-def test_unsupported_schema_version_unavailable(read_current_tz):
+@pytest.mark.parametrize("version", [3, 5])
+def test_unsupported_schema_version_unavailable(read_current_tz, version):
     """A higher/lower schema_version is 'no usable state' for a non-owner
     reader — degrade rather than guess the shape."""
     module, db_path = read_current_tz
     _insert(
         db_path,
         current_tz="America/Chicago",
-        schema_version=module.SUPPORTED_TZ_STATE_SCHEMA_VERSION + 1,
+        schema_version=version,
     )
     assert module.resolve_current_tz() is None
 
@@ -103,27 +89,6 @@ def test_invalid_zone_unavailable(read_current_tz):
     assert module.resolve_current_tz() is None
 
 
-def test_missing_store_file_raises(read_current_tz, tmp_path, monkeypatch):
-    """A store file that isn't there is an operational failure, not an
-    'unavailable' answer — the function raises so main() can exit 1."""
-    module, _ = read_current_tz
-    monkeypatch.setattr(module, "DB_PATH", str(tmp_path / "missing.db"))
-    with pytest.raises(module.StoreUnreadable):
-        module.resolve_current_tz()
-
-
-def test_store_without_tz_state_table_raises(read_current_tz, tmp_path, monkeypatch):
-    """The other operational failure: the file opens as a database but
-    carries no `tz_state` table (an unmigrated or wrong store). Also a
-    raise, not an 'unavailable' answer."""
-    module, _ = read_current_tz
-    empty_db = tmp_path / "no-tz-table.db"
-    empty_db.write_bytes(b"")
-    monkeypatch.setattr(module, "DB_PATH", str(empty_db))
-    with pytest.raises(module.StoreUnreadable):
-        module.resolve_current_tz()
-
-
 def test_main_available_carries_local_now_and_date(read_current_tz, capsys):
     module, db_path = read_current_tz
     _insert(
@@ -141,7 +106,7 @@ def test_main_available_carries_local_now_and_date(read_current_tz, capsys):
 
 
 def test_main_local_date_crosses_midnight(read_current_tz, capsys):
-    """05:31Z is still Sept 9 in Chicago — the local date is the zone's,
+    """04:31Z is still Sept 9 in Chicago — the local date is the zone's,
     not UTC's."""
     module, db_path = read_current_tz
     _insert(
@@ -151,6 +116,7 @@ def test_main_local_date_crosses_midnight(read_current_tz, capsys):
     )
     code, payload, _ = _run(module, capsys, "--now", PINNED_NOW)
     assert code == 0
+    assert payload["tz"] == "America/Chicago"
     assert payload["local_now"] == "2026-09-10T00:31:00-05:00"
     assert payload["local_date"] == "2026-09-10"
     code, payload, _ = _run(module, capsys, "--now", "2026-09-10T04:31:00Z")

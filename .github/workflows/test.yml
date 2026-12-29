@@ -21,7 +21,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+
+      - name: Check for a coordinated release
+        id: release
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.event.created == false && github.event.deleted == false &&
+          github.actor != 'github-actions[bot]')
+        env:
+          BEFORE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: python3 .github/scripts/acr-release-intent.py
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -50,14 +62,3 @@ jobs:
       - name: Pytest
         # Private runners grant two CPUs and public runners grant four.
         run: python -m pytest -n ${{ github.event.repository.private && 2 || 4 }}
-
-      - name: Check for a coordinated release
-        id: release
-        if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          github.event.created == false && github.event.deleted == false &&
-          github.actor != 'github-actions[bot]'
-        env:
-          BEFORE: ${{ github.event.before }}
-          SOURCE_COMMIT: ${{ github.sha }}
-        run: python3 .github/scripts/acr-release-intent.py

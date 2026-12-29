@@ -26,15 +26,16 @@ def git_env(home: Path) -> dict[str, str]:
 @pytest.mark.parametrize(
     ("candidate", "tessl", "expected"),
     [
-        ("version: 0.1.181\n", "0.1.181", "requested=true\n"),
-        ('"version": 0.1.181\n', "0.1.181", "requested=true\n"),
+        ("version: 0.1.182\n", "0.1.182", "requested=true\n"),
+        ("version: 0.1.181\n", "0.1.181", "Tessl release version must increase"),
+        ('"version": 0.1.1000\n', "0.1.1000", "requested=true\n"),
         (
             'version: 0.1.181\n"version": 0.1.182\n',
             "0.1.181",
             "must declare one top-level numeric version",
         ),
-        ("version: '0.1.180' # explicit\n", "0.1.181", "requested=false\n"),
-        ("version: 0.1.181\n", "0.1.180", "must match"),
+        ("version: '0.1.180' # explicit\n", "0.1.181", "must increase"),
+        ("version: 0.1.181\n", "0.1.182", "must match"),
         ("version: 0.1.179\n", "0.1.181", "must increase"),
         ("version: latest\n", "0.1.181", "must declare one top-level numeric version"),
         (
@@ -57,12 +58,14 @@ def test_release_intent(tmp_path, candidate, tessl, expected):
     def commit(manifest):
         (tmp_path / "agent-plugin.yaml").write_text(manifest)
         git("add", "agent-plugin.yaml")
-        git("commit", "-qm", "fixture", "--no-verify")
+        git("commit", "--allow-empty", "-qm", "fixture", "--no-verify")
         return git("rev-parse", "HEAD")
 
-    before = commit("version: 0.1.180\n")
     (tmp_path / ".tessl-plugin").mkdir()
     plugin = tmp_path / ".tessl-plugin/plugin.json"
+    plugin.write_text(json.dumps({"version": "0.1.181"}))
+    git("add", ".tessl-plugin/plugin.json")
+    before = commit("version: 0.1.180\n")
     plugin.write_text(json.dumps({"version": tessl}))
     git("add", ".tessl-plugin/plugin.json")
     source = commit(candidate)

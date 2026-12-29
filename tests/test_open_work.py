@@ -1,18 +1,20 @@
 """Tests for skills/open-work/scripts/open-work.py — the durable queue
 `rules/open-work.md` mandates for owner-accepted work.
 
-The helper is exercised as a subprocess with `OPEN_WORK_FILE` pointed at
-a `tmp_path` file, so every test covers the real CLI contract: JSON on
-stdout, diagnostics on stderr, exit 0 / 2 / 1.
+CLI calls use an isolated queue file and expose stdout, stderr and exit status.
 """
 
+import datetime
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+
+from .conftest import _load
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "skills/open-work/scripts/open-work.py"
@@ -68,13 +70,25 @@ def test_add_without_ref_stores_null(queue):
     assert item["ref"] is None
 
 
-def test_same_text_and_ref_is_not_duplicated(queue):
-    run, _ = queue
-    _, first, _ = run("add", "Draft the abstract", "--ref", "card-7")
-    rc, again, _ = run("add", "  Draft the abstract  ", "--ref", "card-7")
-    assert rc == 0
-    assert again == first
-    assert run("list")[1] == {"items": [first]}
+def test_same_text_and_ref_is_not_duplicated(queue, monkeypatch, capsys):
+    run, state_file = queue
+    module = _load("open_work", "skills/open-work/scripts/open-work.py")
+    monkeypatch.setenv("OPEN_WORK_FILE", str(state_file))
+    accepted = datetime.datetime(2025, 1, 1, 22, tzinfo=datetime.UTC)
+    clock = Mock(UTC=datetime.UTC)
+    clock.datetime.now.return_value = accepted
+    monkeypatch.setattr(module, "datetime", clock)
+
+    assert module.main(["add", "Draft the abstract", "--ref", "card-7"]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["added"] == "2025-01-01T22:00:00Z"
+
+    clock.datetime.now.return_value = accepted + datetime.timedelta(days=1)
+    assert module.main(["add", "  Draft the abstract  ", "--ref", "card-7"]) == 0
+    duplicate = capsys.readouterr()
+    assert duplicate.err == ""
+    assert json.loads(duplicate.out) == first
+    assert run("list") == (0, {"items": [first]}, "")
 
 
 def test_same_text_with_a_different_ref_is_a_new_item(queue):
@@ -89,12 +103,14 @@ def test_list_is_oldest_first_and_ids_are_never_reused(queue):
     run, _ = queue
     for text in ("first", "second", "third"):
         run("add", text)
-    assert run("done", "2")[0] == 0
+    assert run("done", "3")[0] == 0
     _, fourth, _ = run("add", "fourth")
     assert fourth["id"] == "4"
     items = run("list")[1]["items"]
-    assert [i["text"] for i in items] == ["first", "third", "fourth"]
-    assert [i["id"] for i in items] == ["1", "3", "4"]
+    assert [i["text"] for i in items] == ["first", "second", "fourth"]
+    assert [i["id"] for i in items] == ["1", "2", "4"]
+    assert run("done", "2") == (0, items[1], "")
+    assert run("list") == (0, {"items": [items[0], items[2]]}, "")
 
 
 def test_done_unknown_id_exits_2_and_changes_nothing(queue):

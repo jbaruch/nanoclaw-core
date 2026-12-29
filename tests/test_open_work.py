@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -69,16 +70,24 @@ def test_add_without_ref_stores_null(queue):
     assert item["ref"] is None
 
 
-def test_same_text_and_ref_is_not_duplicated(queue):
+def test_same_text_and_ref_is_not_duplicated(queue, monkeypatch, capsys):
     run, state_file = queue
     module = _load("open_work", "skills/open-work/scripts/open-work.py")
-    accepted = datetime.datetime.fromisoformat("2025-01-02T01:00:00+03:00")
-    first = module.add(str(state_file), "Draft the abstract", "card-7", accepted)
+    monkeypatch.setenv("OPEN_WORK_FILE", str(state_file))
+    accepted = datetime.datetime(2025, 1, 1, 22, tzinfo=datetime.UTC)
+    clock = Mock(UTC=datetime.UTC)
+    clock.datetime.now.return_value = accepted
+    monkeypatch.setattr(module, "datetime", clock)
+
+    assert module.main(["add", "Draft the abstract", "--ref", "card-7"]) == 0
+    first = json.loads(capsys.readouterr().out)
     assert first["added"] == "2025-01-01T22:00:00Z"
-    # A later invocation must preserve the original acceptance timestamp.
-    again = module.add(str(state_file), "  Draft the abstract  ", "card-7", accepted.replace(day=3))
-    assert again == first
-    assert run("add", "  Draft the abstract  ", "--ref", "card-7") == (0, first, "")
+
+    clock.datetime.now.return_value = accepted + datetime.timedelta(days=1)
+    assert module.main(["add", "  Draft the abstract  ", "--ref", "card-7"]) == 0
+    duplicate = capsys.readouterr()
+    assert duplicate.err == ""
+    assert json.loads(duplicate.out) == first
     assert run("list") == (0, {"items": [first]}, "")
 
 

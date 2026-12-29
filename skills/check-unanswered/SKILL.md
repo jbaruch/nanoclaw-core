@@ -30,7 +30,8 @@ The script uses the host's current `NANOCLAW_CHAT_JID` and native read-only
 `data: {chat_jid, messages: [{id, sender_name, content, timestamp}]}`.
 
 - On exit 1, inspect the diagnostic. Do not answer from failed or missing data.
-- When `wake_agent` is false, finish silently. Otherwise proceed immediately to Step 2.
+- On explicit checks, include any positive `data.unverified_owner_count` in your reply after verifying `data.chat_jid` matches the current chat. Explain in the requester's language, for example “Не удалось проверить, был ли ответ на два предыдущих сообщения.” Keep these messages out of the list of replies owed. Scheduled checks stay silent about them.
+- If `wake_agent` is false, give that reply now if applicable and finish here. Otherwise proceed immediately to Step 2.
 - An individually oversized message is supplied by ID, for ordinary review. Retrieve its original text in Step 2.
 - If `data.truncated` is true, pending messages were omitted to fit the output bound. Review only the supplied messages.
 
@@ -58,7 +59,7 @@ Run the helper with `--owner-notice` and JSON stdin containing the current `chat
 On a review-input error, correct the indicated field and rerun the renderer. On a database or state failure, report the diagnostic and stop. On success, send a nonempty notice verbatim
 once with `mcp__nanoclaw__send_message` in the verified Main chat. For an explicit
 check, set `reply_to` to the invoking message's ID. Omit it for a cadence wake.
-For an explicit check, tell the requester if a missing source or the review budget left any inputs unverified. Keep them out of the owed list. Scheduled checks stay silent for those inputs. The default session owns
+On explicit checks, report the Step 1 count plus any inputs marked false in this review in one sentence when the total is positive. Keep them out of the owed list. Scheduled checks stay silent for those inputs. The default session owns
 these requests. Maintenance never executes or answers them.
 
 For each ordinary request in `data.messages`, determine whether the assistant

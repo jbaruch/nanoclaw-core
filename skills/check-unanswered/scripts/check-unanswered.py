@@ -790,9 +790,12 @@ def check(conn, chat, now, seen):
     owner_bytes = 0
     for candidate in candidates(conn, chat, now):
         if candidate["is_owner"]:
-            if seen.get(candidate["id"]) in OWNER_VALUES:
-                current[candidate["id"]] = seen[candidate["id"]]
+            outcome = seen.get(candidate["id"])
+            if outcome in OWNER_VALUES:
+                current[candidate["id"]] = outcome
             if not owner_pending(candidate, seen, now):
+                if outcome in (OWNER_DEFERRED, OWNER_UNCERTAIN):
+                    data["unverified_owner_count"] = data.get("unverified_owner_count", 0) + 1
                 continue
             size = len(encoded(candidate["id"])) + 1
             # Leave room for the envelope and ordinary candidates.
@@ -859,7 +862,7 @@ def check(conn, chat, now, seen):
                 continue
             drops.append(message)
         current[candidate["id"]] = choice
-    if drops or owner_ids:
+    if drops or owner_ids or data.get("unverified_owner_count"):
         data.update(chat_jid=chat, messages=drops)
     if truncated:
         data["truncated"] = True

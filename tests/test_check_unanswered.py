@@ -863,11 +863,16 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     assert module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen) == ""
     quiet, seen = module.check(conn, CHAT, NOW, seen)
     assert quiet["wake_agent"] is False
+    assert quiet["data"]["unverified_owner_count"] == 1
     later = NOW + timedelta(hours=12)
     retry, seen = module.check(conn, CHAT, later, seen)
     assert retry["data"]["owner_ids"] == ["ask"]
+    assert "unverified_owner_count" not in retry["data"]
     assert module.owner_notice(conn, CHAT, later, {"ask": False}, seen) == ""
-    assert module.check(conn, CHAT, later, seen)[0]["wake_agent"] is False
+    explicit, _ = module.check(conn, CHAT, later, seen)
+    assert explicit["wake_agent"] is False
+    assert explicit["data"]["chat_jid"] == CHAT
+    assert explicit["data"]["unverified_owner_count"] == 1
     ask.assert_called_once()
 
 
@@ -972,6 +977,25 @@ def test_unlinked_followup_with_oversized_preceding_source_is_incomplete(checker
     context = module.owner_context(conn, CHAT, "followup")
     assert not context["complete"] and "next_after" not in context
     assert context["unavailable_source"] == "preceding"
+
+
+def test_explicit_check_counts_only_still_unverified_inputs(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    for mid in ("unfinished", "unclear", "settled"):
+        message(conn, mid, sender="owner")
+    reviewed = {"unfinished": False, "unclear": False, "settled": None}
+    seen = {}
+    assert module.owner_notice(conn, CHAT, NOW, reviewed, seen) == ""
+    message(conn, "new", sender="owner")
+    payload, seen = module.check(conn, CHAT, NOW, seen)
+    assert payload["data"]["unverified_owner_count"] == 2
+    assert payload["data"]["owner_ids"] == ["new"]
+
+    message(conn, "answer", is_from_me=1, reply_to_message_id="unfinished")
+    following, _ = module.check(conn, CHAT, NOW, seen)
+    assert following["data"]["unverified_owner_count"] == 1
 
 
 def test_invalid_review_explains_repair_without_echo(checker, monkeypatch, capsys):

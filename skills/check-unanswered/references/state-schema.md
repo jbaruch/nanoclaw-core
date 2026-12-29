@@ -93,7 +93,10 @@ Selection alone records no owner disposition. Version 3 adds `owner_settled`
 for an explicitly confirmed settlement, `owner_deferred` for an uncertain input
 to review once more after it reaches twelve hours of age, and `owner_uncertain`
 for an input still unclear at or after that point. These outcomes expire with the
-24-hour candidate window. An ordinary classifier choice, including a legacy
+24-hour candidate window. The precheck reports `data.unverified_owner_count` for
+still-eligible deferred or uncertain inputs outside the current review. It omits
+zero counts. A positive count alone leaves `wake_agent` false.
+An ordinary classifier choice, including a legacy
 `addressed_inline`, never settles a verified owner input. Owed inputs remain
 eligible until delivery receipts arrive. Only reviewed owed items count toward +N.
 This uses script-delegation's precheck envelope and stateful-artifacts'

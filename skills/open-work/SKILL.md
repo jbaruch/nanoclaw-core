@@ -39,7 +39,7 @@ Proceed immediately to Step 3.
 
 ## Step 3 — Act on the result
 
-- Exit 0: single-line JSON on stdout. After `add`, start the newly accepted work. After `done`, resume the oldest remaining item that is not waiting on the owner, if any.
+- Exit 0: single-line JSON on stdout. After `add`, start the newly accepted work. After `done`, first resume the item this work interrupted if it is still open and ready. Otherwise resume the oldest item that is not waiting on the owner, if any.
 - Exit 2: bad input — usage error, empty `TEXT`, or `done` on an id that is not open. Correct the arguments and retry. For an unknown id, use `list` to verify which item to close.
 - Exit 1: I/O failure, or a corrupt or unknown-version state file. The helper never overwrites it; report the stderr message to the owner instead of deleting the file.
 

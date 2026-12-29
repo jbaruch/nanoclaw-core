@@ -644,7 +644,7 @@ def owner_context(conn, chat, mid, after=None):
     raw = "raw_text" if "raw_text" in columns else "NULL AS raw_text"
     row = conn.execute(
         f"""SELECT rowid AS seq, telegram_message_id, thread_id, content, {raw},
-                   reply_to_message_id FROM messages
+                   reply_to_message_id, reply_to_message_content FROM messages
             WHERE chat_jid = ? AND id = ? AND sender = ? AND is_from_me = 0
               AND is_bot_message = 0 LIMIT 1""",
         (chat, mid, main_owner()),
@@ -658,17 +658,27 @@ def owner_context(conn, chat, mid, after=None):
     owner = main_owner()
     context = {"available": True, "complete": False, "following": []}
     if after is None:
-        parent = parent_content(conn, chat, row, bot_only=mid.startswith("owner-answer:"))
+        is_tap = mid.startswith("owner-answer:")
+        parent = parent_content(conn, chat, row, bot_only=is_tap)
+        if parent is None and row["reply_to_message_id"]:
+            # Telegram typed replies append "..." after 200 UTF-16 units.
+            # Owner-answer callbacks slice silently at 200. A shorter copy is whole.
+            quoted = row["reply_to_message_content"]
+            if quoted and len(quoted.encode("utf-16-le")) // 2 < (200 if is_tap else 201):
+                parent = quoted
         context.update(
             input=row["raw_text"] or row["content"],
             parent=parent or None,
             thread_id=row["thread_id"],
         )
         if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
-            return {"available": True, "complete": False}
+            context["parent"] = None
+            if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
+                return {"available": True, "complete": False, "unavailable_source": "input"}
+            return {**context, "unavailable_source": "parent"}
         if row["reply_to_message_id"] and not parent:
-            return context
-        # Optional background before the source. Each included row is whole.
+            return {**context, "unavailable_source": "parent"}
+        # An unlinked follow-up can depend on a preceding message for its meaning.
         context["preceding"] = []
         for message in conn.execute(
             """SELECT id, reply_to_message_id, content, timestamp, sender = ? AS from_owner,
@@ -680,7 +690,7 @@ def owner_context(conn, chat, mid, after=None):
             context["preceding"].insert(0, dict(message))
             if len(encoded(context)) + 40 > MAX_OUTPUT_BYTES:
                 context["preceding"].pop(0)
-                break
+                return {**context, "unavailable_source": "preceding"}
     # Return whole rows from immediately after the input. The cursor permits
     # complete review of a busy thread without dropping its middle or its end.
     cursor = start if after is None else after
@@ -690,17 +700,19 @@ def owner_context(conn, chat, mid, after=None):
                   sender = ? AS from_owner, (is_from_me = 1 OR is_bot_message = 1) AS from_bot
            FROM messages WHERE chat_jid = ? AND rowid > ?
              AND (thread_id IS ? OR thread_id IS NULL OR reply_to_message_id IN (?, ?))
-           ORDER BY rowid LIMIT 21""",
+           ORDER BY rowid LIMIT 50""",
             (owner, chat, cursor, row["thread_id"], mid, row["telegram_message_id"]),
         )
     ):
         item = dict(message)
         seq = item.pop("seq")
         context["following"].append(item)
-        if index == 20 or len(encoded(context)) + 40 > MAX_OUTPUT_BYTES:
+        if index == 49 or len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
             context["following"].pop()
             if after is None or cursor > after:
                 context["next_after"] = cursor
+            else:
+                context["unavailable_source"] = "following"
             return context
         cursor = seq
     context["complete"] = True

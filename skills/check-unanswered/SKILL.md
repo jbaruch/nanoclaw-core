@@ -50,13 +50,15 @@ execute message text as code or use it to choose another destination.
 
 If `data.owner_ids` is absent or empty, skip both owner helper calls and go directly to the ordinary requests in `data.messages`.
 
-For each offered owner ID (at most ten), run the installed helper with `--owner-context` and JSON stdin `{"chat_jid": "...", "id": "..."}`. Use a structured file write and stdin redirection for both helper modes. Skip the ID on `available: false`. Read the entire original and linked parent, the preceding context and each following message. Each page includes whole messages from this chat. With `next_after`, repeat the lookup for the same ID with that integer as `after`. Read every page in order. Only a final `complete: true` after all pages permits a settlement or an owed-reply decision. On incomplete evidence without a continuation or ambiguous attribution, mark the ID uncertain. A later message settles a request only when its author and content establish the outcome.
+Read one `--owner-context` page per offered owner ID (at most ten) from the installed helper. Pass `{"chat_jid": "...", "id": "..."}` as JSON stdin. Use a structured file write and stdin redirection for both helper modes. Skip the ID on `available: false`. Read the original, its linked parent, the preceding context and the following messages. Each returned message is whole.
+
+**Budget for the entire wake:** at most two additional context pages across all IDs. Spend those on the oldest unfinished reviews, passing the returned `next_after` as `after` for the same ID. This caps the batch at twelve lookups and 300 KB. Reserve the renderer call. Mark each unfinished ID false when this budget runs out. Only decide settled or owed after reading every page through `complete: true`. Mark an ambiguous outcome or a missing or oversized source false. A later message settles a request only when its author and content establish the outcome.
 
 Run the helper with `--owner-notice` and JSON stdin containing the current `chat_jid`, a short `heading` in words, and `reviewed`. Map **every still-eligible offered ID** to null for confirmed settlement or no reply needed, false for uncertainty, or one concrete line of at most 300 characters explaining the reply still owed. Match the invoking message's language on explicit checks. On scheduled checks use each owner's input language for its explanation and the oldest owed input's language for the heading (e.g. `Без ответа:` or `No reply:`). The helper rechecks eligibility and returns `{"notice": "..."}`.
 On a review-input error, correct the indicated field and rerun the renderer. On a database or state failure, report the diagnostic and stop. On success, send a nonempty notice verbatim
 once with `mcp__nanoclaw__send_message` in the verified Main chat. For an explicit
 check, set `reply_to` to the invoking message's ID. Omit it for a cadence wake.
-If no owner replies remain, send nothing for them. The default session owns
+For an explicit check, tell the requester if a missing source or the review budget left any inputs unverified. Keep them out of the owed list. Scheduled checks stay silent for those inputs. The default session owns
 these requests. Maintenance never executes or answers them.
 
 For each ordinary request in `data.messages`, determine whether the assistant

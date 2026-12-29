@@ -920,7 +920,7 @@ def test_busy_owner_thread_pages_from_first_result_through_later_cancellation(ch
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
     message(conn, sender="owner", thread_id="17", telegram_message_id="777")
     message(conn, "result", content="Delivered", is_bot_message=1)
-    for index in range(20):
+    for index in range(49):
         message(conn, str(index), content="Another subject")
     message(
         conn,
@@ -932,11 +932,46 @@ def test_busy_owner_thread_pages_from_first_result_through_later_cancellation(ch
     )
     first = module.owner_context(conn, CHAT, "ask")
     assert first["following"][0]["content"] == "Delivered"
-    assert len(first["following"]) == 20 and not first["complete"]
+    assert len(first["following"]) == 49 and not first["complete"]
     last = module.owner_context(conn, CHAT, "ask", first["next_after"])
     assert last["complete"] and "next_after" not in last
-    assert [row["id"] for row in last["following"]] == ["19", "cancel"]
+    assert [row["id"] for row in last["following"]] == ["48", "cancel"]
     assert last["following"][-1]["from_owner"] == 1
+
+
+def test_missing_card_with_complete_quote_can_reach_an_owed_notice(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    mid = "owner-answer:tap"
+    message(
+        conn,
+        mid,
+        sender="owner",
+        reply_to_message_id="missing",
+        reply_to_message_content="Order the red one?",
+        content="Yes",
+    )
+    context = module.owner_context(conn, CHAT, mid)
+    assert context["complete"] and context["parent"] == "Order the red one?"
+    notice = module.owner_notice(
+        conn, CHAT, NOW, {mid: "Order confirmation is owed."}, {}, "No reply:"
+    )
+    assert "Order the red one?" in notice and "Order confirmation is owed." in notice
+    conn.execute("UPDATE messages SET reply_to_message_content = ? WHERE id = ?", ("📦" * 100, mid))
+    clipped = module.owner_context(conn, CHAT, mid)
+    assert not clipped["complete"] and clipped["unavailable_source"] == "parent"
+
+
+def test_unlinked_followup_with_oversized_preceding_source_is_incomplete(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(conn, "subject", content="x" * module.MAX_OUTPUT_BYTES)
+    message(conn, "followup", sender="owner", content="Send it Friday.")
+    context = module.owner_context(conn, CHAT, "followup")
+    assert not context["complete"] and "next_after" not in context
+    assert context["unavailable_source"] == "preceding"
 
 
 def test_invalid_review_explains_repair_without_echo(checker, monkeypatch, capsys):

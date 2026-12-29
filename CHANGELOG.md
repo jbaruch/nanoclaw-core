@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.201 — 2026-12-29
+
+- test(core): close gaps in the parallel suite audit (#184)
+
 ## 0.1.200 — 2026-12-28
 
 - test(core): audit test outcomes and run pytest in parallel (#182)

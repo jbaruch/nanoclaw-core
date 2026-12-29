@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.204 — 2026-12-29
+
+- fix(check-unanswered): review Main requests before reporting what is owed
+
 ## 0.1.202 — 2026-12-29
 
 - fix(current-tz): clarify when a local time can be compared

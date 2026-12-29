@@ -63,14 +63,14 @@ verdict or an inconclusive verdict leaves the message eligible for review.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
-The Main owner notice uses the `⏳` header and lists the oldest inputs that fit within
-the script-owned bounds, with `+N` for any additional inputs. It uses the
-operator's current zone from the `current-tz` helper, then the host-provided container `TZ`. If neither is usable, it appends ` UTC`. Typed inputs appear as
-`• DD.MM HH:MM · «<excerpt>»` and taps as
-`• DD.MM HH:MM · 👆 «<button>» → «<card excerpt>»`. The quoted message or card
-excerpt links to the original when query-history resolves a link. Otherwise
-the excerpt appears as plain text.
-A typed input's excerpt comes from `raw_text`. When it is `NULL`, a `content`
+The Main owner notice uses the `Без ответа:` header and lists the oldest reviewed, still-owed inputs that fit within
+the script-owned bounds, with `+N` for additional reviewed, still-owed inputs. It uses the
+operator's current zone from the `current-tz` helper, then the host-provided container `TZ`. If neither is usable, it appends ` UTC`. Typed inputs show the full owner's words. Taps show the full button label and
+the original card's first line. The message or card links to the original
+when query-history resolves it. Each item includes the reviewed explanation
+of what reply is owed. If even a single whole item cannot fit the host bound,
+its timestamp, reference and explanation identify the original.
+A typed input's text comes from `raw_text`. When it is `NULL`, a `content`
 that starts with a quote or reply wrapper shows as ↩️, since the owner's words
 can't be split from the wrapper; other `content` is used with a leading image
 placeholder dropped, or shown as 🖼 when nothing follows it.
@@ -82,7 +82,10 @@ ID and that fingerprint at the end of a line under `⏳`, `Без ответа:`
 and may prefix the header with `[M] `. The matcher also accepts the previous
 `Unresolved owner inputs` header and its legacy per-input receipt line. This covers
 standalone cadence notices and notices threaded to explicit check requests.
-No flag state is written on selection.
+No flag state is written on selection. After thread review the existing seen record
+keeps the ID of each confirmed resolved owner input as `addressed_inline`. This
+prevents repeat cadence wakes until the input leaves the live query. Owed inputs
+remain eligible until their delivery receipts arrive.
 The seen file retains the version 2 shape from main. Rewriting the file drops
 any obsolete `offered` field from earlier PR builds.
 This uses script-delegation's precheck envelope and stateful-artifacts'

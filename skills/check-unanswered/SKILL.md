@@ -79,8 +79,10 @@ If `content` is absent:
 - If the row is missing or unreadable, or the full request cannot be retrieved,
   skip it. Do not guess or act on a partial request.
 
-Skip any Main owner input
-whose ownership you confirm from current chat context. If the current chat's
+In Main, skip both confirmed owner inputs and suspected owner inputs whose
+ownership remains unclear after reading the current chat context. Leave these
+to the default session without answering, reacting or adding them to the owner
+notice. If the current chat's
 trust rules or your review determine that no reply is appropriate, skip it
 without sending or reacting.
 Otherwise answer the original request in this chat, using its `id` as

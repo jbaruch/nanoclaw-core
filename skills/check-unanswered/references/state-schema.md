@@ -3,9 +3,9 @@
 `scripts/check-unanswered.py` is the sole reader/writer of
 `/workspace/state/check-unanswered/seen.json`. The host mounts `/workspace/state`
 per group (`jbaruch/nanoclaw`, `src/volume-mounts.ts`). The file is
-`{"schema_version": 2, "chat_jid": "<native chat>", "seen": {"<message id>": "<review result>"}}`.
+`{"schema_version": 3, "chat_jid": "<native chat>", "seen": {"<message id>": "<review result>"}}`.
 The file is one versioned record; `seen` entries belong to that record.
-The reader accepts integer versions 1 and 2, and the writer emits version 2.
+The reader accepts integer versions 1 through 3, and the writer emits version 3.
 Missing or unsupported versions, malformed JSON, another chat's state, and
 unknown values produce an unavailable result and leave the file intact. A
 missing file means no previous results. The private directory is mode `0700`
@@ -17,7 +17,7 @@ evidence or classifier failure offered to Claude. Version 1 accepts the
 same values because the original v4 writer emitted the two new values
 under version 1, alongside the three choices used before v4.
 
-On a successful run the owning script restamps version 1 as version 2,
+On a successful precheck or owner-notice run the owning script restamps versions 1 and 2 as version 3,
 retaining the values of candidates still in the live query. Eligible
 recorded ordinary candidates are neither classified nor offered again. v4 is the
 only live question. A revert PR that restores the previous question must
@@ -63,7 +63,7 @@ verdict or an inconclusive verdict leaves the message eligible for review.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
-The Main owner notice uses the `Без ответа:` header and lists the oldest reviewed, still-owed inputs that fit within
+The Main owner notice uses a localized heading and lists the oldest reviewed, still-owed inputs that fit within
 the script-owned bounds, with `+N` for additional reviewed, still-owed inputs. It uses the
 operator's current zone from the `current-tz` helper, then the host-provided container `TZ`. If neither is usable, it appends ` UTC`. Typed inputs show the full owner's words. Taps show the full button label and
 the original card's first line. The message or card links to the original
@@ -78,16 +78,17 @@ placeholder dropped, or shown as 🖼 when nothing follows it.
 Each entry ends with an invisible fingerprint of the chat and stored input ID.
 A delivered receipt is a bot message in the same chat with a Telegram message
 ID and that fingerprint at the end of a line under `⏳`, `Без ответа:`, or
-`No reply:`. The host stores the submitted text, including the fingerprint,
+`No reply:`, or under a localized heading prefixed with 📨. The host stores the submitted text, including the fingerprint,
 and may prefix the header with `[M] `. The matcher also accepts the previous
 `Unresolved owner inputs` header and its legacy per-input receipt line. This covers
 standalone cadence notices and notices threaded to explicit check requests.
-No flag state is written on selection. After thread review the existing seen record
-keeps the ID of each confirmed resolved owner input as `addressed_inline`. This
-prevents repeat cadence wakes until the input leaves the live query. Owed inputs
-remain eligible until their delivery receipts arrive.
-The seen file retains the version 2 shape from main. Rewriting the file drops
-any obsolete `offered` field from earlier PR builds.
+Selection alone records no owner disposition. Version 3 adds `owner_settled`
+for an explicitly confirmed settlement, `owner_deferred` for an uncertain input
+to review once more after it reaches twelve hours of age, and `owner_uncertain`
+for an input still unclear at or after that point. These outcomes expire with the
+24-hour candidate window. An ordinary classifier choice, including a legacy
+`addressed_inline`, never settles a verified owner input. Owed inputs remain
+eligible until delivery receipts arrive. Only reviewed owed items count toward +N.
 This uses script-delegation's precheck envelope and stateful-artifacts'
 read-only legacy runtime-table contract: it never initializes or upgrades the DB.
 Untrusted groups receive the host's current-chat filtered snapshot from

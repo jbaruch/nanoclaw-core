@@ -7,7 +7,7 @@ import sqlite3
 import stat
 import subprocess
 from contextlib import redirect_stdout
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -224,9 +224,7 @@ def test_delivered_batches_drain_overdue_main_owner_inputs(checker, monkeypatch,
             else:
                 line = "• 02.01 05:30 · «AyeAye, what is 2 + 2?»"
             expected.extend([line, "Нужен ответ." + marker])
-        remaining = len(ids) - offset - 10
-        if remaining > 0:
-            expected.append(f"+{remaining}")
+        assert sweep()["data"]["owner_ids"] == ids[offset : offset + 10]
         assert notice.splitlines() == expected
         add_message(
             f"flag-{offset}",
@@ -851,6 +849,82 @@ def test_render_only_confirmed_owed_within_telegram_bound(checker, monkeypatch, 
     assert following["data"]["owner_ids"] == ["a", "b", "c"]
 
 
+def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
+    checker, monkeypatch
+):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    message(conn, sender="owner")
+    ask = stub(monkeypatch, module, [("addressed_inline", 0.4)])
+    ordinary, seen = module.check(conn, CHAT, NOW, {})
+    assert ordinary["data"]["messages"][0]["id"] == "ask"
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    assert module.check(conn, CHAT, NOW, seen)[0]["data"]["owner_ids"] == ["ask"]
+    assert module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen) == ""
+    quiet, seen = module.check(conn, CHAT, NOW, seen)
+    assert quiet["wake_agent"] is False
+    later = NOW + timedelta(hours=12)
+    retry, seen = module.check(conn, CHAT, later, seen)
+    assert retry["data"]["owner_ids"] == ["ask"]
+    assert module.owner_notice(conn, CHAT, later, {"ask": False}, seen) == ""
+    assert module.check(conn, CHAT, later, seen)[0]["wake_agent"] is False
+    ask.assert_called_once()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_owed_review_upgrades_legacy_choice_and_localizes_notice(
+    checker, monkeypatch, capsys, version
+):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(conn, sender="owner")
+    module.STATE_PATH.parent.mkdir()
+    prior = {"schema_version": version, "chat_jid": CHAT, "seen": {"ask": "addressed_inline"}}
+    module.STATE_PATH.write_text(json.dumps(prior))
+    review = {"chat_jid": CHAT, "heading": "Sin respuesta:", "reviewed": {"ask": "Falta el total."}}
+    monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps(review)))
+    assert module.main(["--owner-notice"]) == 0
+    notice = json.loads(capsys.readouterr().out)["notice"]
+    assert "Sin respuesta:" in notice and "Falta el total." in notice
+    assert json.loads(module.STATE_PATH.read_text()) == {**prior, "schema_version": 3}
+    message(
+        conn, "delivered", is_bot_message=1, is_from_me=1, telegram_message_id="44", content=notice
+    )
+    assert module.check(conn, CHAT, NOW, {})[0]["wake_agent"] is False
+
+
+def test_owner_context_shows_card_and_later_unthreaded_result_only_from_this_chat(
+    checker, monkeypatch, capsys
+):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(conn, "request", thread_id="17", sender="owner", content="Please order it.")
+    message(conn, "card", is_from_me=1, content="Use the red one?")
+    message(conn, "tap", sender="owner", reply_to_message_id="card", thread_id="17", content="Yes")
+    message(conn, "other", chat_jid="another-chat", is_from_me=1, content="Private")
+    message(conn, "result", is_bot_message=1, content="Ordered the red one.")
+    monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps({"id": "tap", "chat_jid": CHAT})))
+    assert module.main(["--owner-context"]) == 0
+    context = json.loads(capsys.readouterr().out)
+    assert context["input"] == "Yes" and context["parent"] == "Use the red one?"
+    assert context["complete"] and context["thread_id"] == "17"
+    assert [row["content"] for row in context["preceding"]] == ["Please order it."]
+    assert [row["content"] for row in context["following"]] == ["Ordered the red one."]
+
+
+def test_invalid_review_explains_repair_without_echo(checker, monkeypatch, capsys):
+    module, _ = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    review = {"chat_jid": CHAT, "reviewed": {"ask": "private" * 44}}
+    monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps(review)))
+    assert module.main(["--owner-notice"]) == 1
+    result = capsys.readouterr()
+    assert "300 characters" in result.err and "private" not in result.err + result.out
+
+
 def test_single_oversized_original_keeps_the_owed_reply_and_link(checker, monkeypatch):
     module, conn = checker
     chat = "tg:-1001234567890"
@@ -1210,7 +1284,7 @@ def test_main_persists_native_chat_state_and_emits_precheck_json(checker, monkey
     assert first["wake_agent"] is True
     assert module.STATE_PATH.is_file()
     assert json.loads(module.STATE_PATH.read_text())["chat_jid"] == CHAT
-    assert json.loads(module.STATE_PATH.read_text())["schema_version"] == 2
+    assert json.loads(module.STATE_PATH.read_text())["schema_version"] == 3
     assert module.main() == 0
     assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
     assert ask.call_count == 1
@@ -1292,14 +1366,14 @@ def test_main_migrates_all_v1_seen_values_without_repeating_review(checker, monk
         assert module.main() == 0
         assert json.loads(capsys.readouterr().out) == {"wake_agent": False, "data": {}}
         assert json.loads(module.STATE_PATH.read_text()) == {
-            "schema_version": 2,
+            "schema_version": 3,
             "chat_jid": CHAT,
             "seen": seen,
         }
     ask.assert_not_called()
 
 
-@pytest.mark.parametrize("version", [None, 0, 3, True, "1"])
+@pytest.mark.parametrize("version", [None, 0, 4, True, "1"])
 def test_unaccepted_state_version_is_unavailable_before_classification(
     checker, monkeypatch, capsys, version
 ):
@@ -1388,7 +1462,7 @@ def test_live_cadence_routes_v4_evidence(
     assert [row["id"] for row in state["following_messages"]] == ["later"]
     assert state["complete"] is True
     assert json.loads(module.STATE_PATH.read_text()) == {
-        "schema_version": 2,
+        "schema_version": 3,
         "chat_jid": CHAT,
         "seen": {mid: choice},
     }

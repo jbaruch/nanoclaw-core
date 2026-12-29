@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Emit release intent from the before and source ACR manifest versions."""
+"""Request both publishers on an explicit ACR bump with a matching Tessl version."""
 
+import json
 import os
 import re
 import subprocess
@@ -23,13 +24,25 @@ def version(commit):
     return tuple(map(int, match[2].split(".")))
 
 
+def tessl_version(commit):
+    ref = f"{commit}:.tessl-plugin/plugin.json"
+    plugin = json.loads(subprocess.check_output(["git", "show", ref], text=True))
+    return plugin["version"]
+
+
 def main():
-    before = version(os.environ["BEFORE"])
-    current = version(os.environ["SOURCE_COMMIT"])
-    if current < before:
-        raise SystemExit("ACR release version must increase, not decrease")
+    base = os.environ["BEFORE"]
+    source = os.environ["SOURCE_COMMIT"]
+    current = version(source)
+    if current <= version(base):
+        raise SystemExit("ACR release version must increase")
+    expected = ".".join(map(str, current))
+    if tessl_version(source) != expected:
+        raise SystemExit(f"Tessl version must match ACR {expected}")
+    if current <= tuple(map(int, tessl_version(base).split("."))):
+        raise SystemExit("Tessl release version must increase")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"requested={str(current > before).lower()}", file=output)
+        print("requested=true", file=output)
 
 
 if __name__ == "__main__":

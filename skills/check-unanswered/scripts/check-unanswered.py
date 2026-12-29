@@ -8,6 +8,7 @@ CA; this script holds no key. No request retries or alternate classifiers.
 
 """
 
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -18,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from html import escape, unescape
 from itertools import chain, groupby, islice
@@ -86,7 +87,12 @@ ACTIONS = {
     "cant_tell": "claude",
 }
 REVIEW_REQUIRED = "review_required"
-STATE_VERSION = 2
+STATE_VERSION = 3
+OWNER_SETTLED = "owner_settled"
+OWNER_DEFERRED = "owner_deferred"
+OWNER_UNCERTAIN = "owner_uncertain"
+OWNER_VALUES = {OWNER_SETTLED, OWNER_DEFERRED, OWNER_UNCERTAIN}
+OWNER_RETRY_AGE = timedelta(hours=12)
 SEEN_VALUES = frozenset((*ACTIONS, REVIEW_REQUIRED))
 MAX_OUTPUT_BYTES = 25_000
 MAX_OWNER_FLAGS = 10
@@ -99,10 +105,9 @@ CLASSIFY_BUDGET_SECONDS = 120
 # on the 5-minute cadence (nanoclaw-admin#1428).
 ANSWER_GRACE = timedelta(minutes=20)
 OWNER_BURST_GAP = timedelta(minutes=3)
-OWNER_NOTICE_HEADER = "⏳"
+OWNER_NOTICE_HEADER = "Без ответа:"
 RECEIPT_HEADINGS = tuple(
-    header + "\n"
-    for header in (OWNER_NOTICE_HEADER, "Без ответа:", "No reply:", "Unresolved owner inputs")
+    header + "\n" for header in (OWNER_NOTICE_HEADER, "⏳", "No reply:", "Unresolved owner inputs")
 )
 
 
@@ -124,8 +129,9 @@ def receipt_marker(chat, message_id):
 
 
 def is_owner_notice(content):
-    return isinstance(content, str) and content.removeprefix("[M] ").startswith(
-        RECEIPT_HEADINGS
+    text = content.removeprefix("[M] ") if isinstance(content, str) else ""
+    return text.startswith(RECEIPT_HEADINGS) or (
+        text.startswith("📨 ") and re.search(r"[\ufe00-\ufe0f]{24}(?:\n|$)", text) is not None
     )
 
 
@@ -514,7 +520,7 @@ def owner_timezone(chat):
         "current-tz/scripts/read-current-tz.py",
         chat=chat,
         failure_hint=(
-            "Checking the container TZ before falling back to UTC. Verify the installed current-tz helper and "
+            "Checking the container TZ before falling back to UTC. Verify the current-tz tool and "
             "check that /workspace/store/messages.db is readable and contains tz_state."
         ),
     )
@@ -527,59 +533,45 @@ def owner_timezone(chat):
     return None
 
 
-def snippet(text, limit):
-    text = " ".join((text or "").split())
-    if len(text) > limit:
-        text = text[:limit].rstrip() + "…"
-    return escape(text, quote=False)
-
-
 WRAPPER_HEADERS = ('[Quoted: "', "[Replying to ")
 IMAGE_PLACEHOLDER = re.compile(
     r"\[Image(?:: [^\]\n]+| - save failed; [^\]\n]+| - download failed)?\](?:\s+|$)"
 )
 
 
-def card_text(conn, chat, candidate):
+def parent_content(conn, chat, candidate, *, bot_only):
     parent = candidate["reply_to_message_id"]
     rows = conn.execute(
         """SELECT content FROM messages
            WHERE chat_jid = ? AND (id = ? OR telegram_message_id = ?)
-             AND (is_from_me = 1 OR is_bot_message = 1)
+             AND (NOT ? OR is_from_me = 1 OR is_bot_message = 1)
            LIMIT 2""",
-        (chat, parent, parent),
+        (chat, parent, parent, bot_only),
     ).fetchall()
-    text = rows[0]["content"] if len(rows) == 1 else candidate["reply_to_message_content"]
-    # Card rows contain the bot's Telegram HTML. Strip formatting before clipping.
-    return unescape(re.sub(
-        r"</?(?:b|i|u|s|a|pre|code|blockquote|tg-spoiler)(?:\s[^>]*)?>",
-        "",
-        text or "",
-        flags=re.IGNORECASE,
-    ))
+    return rows[0]["content"] if len(rows) == 1 else None
 
 
-def owner_entry(conn, chat, candidate, zone):
+def card_text(conn, chat, candidate):
+    original = parent_content(conn, chat, candidate, bot_only=True)
+    text = original if original is not None else candidate["reply_to_message_content"]
+    # Card rows contain the bot's Telegram HTML. Strip formatting before selecting the first line.
+    return unescape(
+        re.sub(
+            r"</?(?:b|i|u|s|a|pre|code|blockquote|tg-spoiler)(?:\s[^>]*)?>",
+            "",
+            text or "",
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def owner_reference(chat, candidate, zone):
     message_id = candidate["id"]
     is_tap = message_id.startswith("owner-answer:")
     instant = datetime.fromisoformat(candidate["timestamp"])
     if instant.tzinfo is None:
-        instant = instant.replace(tzinfo=timezone.utc)
-    local = instant.astimezone(zone or timezone.utc)
-    text = candidate["content"] or ""
-    if not is_tap and candidate["raw_text"] is not None:
-        # The sender's own text or caption; `content` adds host wrappers to it.
-        text = candidate["raw_text"]
-    elif not is_tap and text.startswith(WRAPPER_HEADERS):
-        # Rows from before raw_text can't be split from their wrappers; the link shows them.
-        text = "↩️"
-    elif not is_tap:
-        image = IMAGE_PLACEHOLDER.match(text)
-        if image:
-            text = text[image.end():] or "🖼"
-    preview = snippet(text, 80)
-    card = snippet(card_text(conn, chat, candidate), 60) if is_tap else ""
-
+        instant = instant.replace(tzinfo=UTC)
+    local = instant.astimezone(zone or UTC)
     resolved = helper_result(
         "query-history/scripts/resolve-telegram-link.py",
         "--",
@@ -594,24 +586,223 @@ def owner_entry(conn, chat, candidate, zone):
     url = resolved.get("url")
     if resolved.get("chat_jid") != chat or resolved.get("linked_button_card") != is_tap:
         url = None
+    when = f"{local:%d.%m %H:%M}" + ("" if zone is not None else " UTC")
+    return when, url
+
+
+def owner_entry(conn, chat, candidate, zone, owed, overflow, heading):
+    message_id = candidate["id"]
+    is_tap = message_id.startswith("owner-answer:")
+    when, url = owner_reference(chat, candidate, zone)
+    text = candidate["content"] or ""
+    if not is_tap and candidate["raw_text"] is not None:
+        # The sender's own text or caption; `content` adds host wrappers to it.
+        text = candidate["raw_text"]
+    elif not is_tap and text.startswith(WRAPPER_HEADERS):
+        # Rows from before raw_text can't be split from their wrappers; the link shows them.
+        text = "↩️"
+    elif not is_tap:
+        image = IMAGE_PLACEHOLDER.match(text)
+        if image:
+            text = text[image.end() :] or "🖼"
+    preview = escape(" ".join(text.splitlines()), quote=False)
+    card = (
+        escape(card_text(conn, chat, candidate).partition("\n")[0], quote=False) if is_tap else ""
+    )
+
     excerpt = f"«{card if is_tap else preview}»"
     if url:
         excerpt = f'<a href="{url}">{excerpt}</a>'
     if is_tap:
         excerpt = f"👆 «{preview}» → {excerpt}"
-    when = f"{local:%d.%m %H:%M}" + ("" if zone is not None else " UTC")
-    return f"• {when} · {excerpt}{receipt_marker(chat, message_id)}"
+    suffix = f"\n{escape(owed, quote=False)}{receipt_marker(chat, message_id)}"
+    entry = f"• {when} · {excerpt}{suffix}"
+    # A single original can exceed the entire Telegram notice budget.
+    if notice_size(f"{heading}\n{entry}{overflow}") > MAX_OWNER_NOTICE_LENGTH:
+        label = "💬" if not is_tap else "👆"
+        reference = f'<a href="{url}">{label}</a>' if url else label
+        entry = f"• {when} · {reference}{suffix}"
+    return entry
 
 
-def owner_notice(flags, total):
-    for count in range(len(flags), -1, -1):
-        lines = [OWNER_NOTICE_HEADER, *flags[:count]]
-        if remaining := total - count:
-            lines.append(f"+{remaining}")
-        notice = "\n".join(lines)
-        # The host measures the notice in UTF-16 code units before sending.
-        if len(("[M] " + notice).encode("utf-16-le")) // 2 <= MAX_OWNER_NOTICE_LENGTH:
-            return notice
+def notice_size(notice):
+    return len(("[M] " + notice).encode("utf-16-le")) // 2
+
+
+class ReviewInputError(ValueError):
+    """Only fixed, safe repair instructions may reach this diagnostic."""
+
+
+def retry_due(row, now):
+    sent = datetime.fromisoformat(row["timestamp"])
+    return now - sent.replace(tzinfo=sent.tzinfo or UTC) >= OWNER_RETRY_AGE
+
+
+def owner_pending(row, seen, now):
+    outcome = seen.get(row["id"])
+    if outcome == OWNER_DEFERRED:
+        return retry_due(row, now)
+    return outcome not in (OWNER_SETTLED, OWNER_UNCERTAIN)
+
+
+def owner_context(conn, chat, mid, after=None):
+    """Read one authenticated Main owner input, its parent and recent conversation."""
+    columns = {column[1] for column in conn.execute("PRAGMA table_info(messages)")}
+    raw = "raw_text" if "raw_text" in columns else "NULL AS raw_text"
+    row = conn.execute(
+        f"""SELECT rowid AS seq, telegram_message_id, thread_id, content, {raw},
+                   reply_to_message_id, reply_to_message_content FROM messages
+            WHERE chat_jid = ? AND id = ? AND sender = ? AND is_from_me = 0
+              AND is_bot_message = 0 LIMIT 1""",
+        (chat, mid, main_owner()),
+    ).fetchone()
+    if row is None:
+        return {"available": False}
+    start = row["seq"]
+    if after is not None and (type(after) is not int or not start <= after <= 2**63 - 1):
+        raise ReviewInputError("Use the integer next_after returned for this input as after.")
+
+    owner = main_owner()
+    context = {"available": True, "complete": False, "following": []}
+    if after is None:
+        is_tap = mid.startswith("owner-answer:")
+        parent = parent_content(conn, chat, row, bot_only=is_tap)
+        if parent is None and row["reply_to_message_id"]:
+            # Telegram typed replies append "..." after 200 UTF-16 units.
+            # Owner-answer callbacks slice silently at 200. A shorter copy is whole.
+            quoted = row["reply_to_message_content"]
+            if quoted and len(quoted.encode("utf-16-le")) // 2 < (200 if is_tap else 201):
+                parent = quoted
+        context.update(
+            input=row["raw_text"] or row["content"],
+            parent=parent or None,
+            thread_id=row["thread_id"],
+        )
+        if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
+            context["parent"] = None
+            if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
+                return {"available": True, "complete": False, "unavailable_source": "input"}
+            return {**context, "unavailable_source": "parent"}
+        if row["reply_to_message_id"] and not parent:
+            return {**context, "unavailable_source": "parent"}
+        # An unlinked follow-up can depend on a preceding message for its meaning.
+        context["preceding"] = []
+        for message in conn.execute(
+            """SELECT id, reply_to_message_id, content, timestamp, sender = ? AS from_owner,
+                      (is_from_me = 1 OR is_bot_message = 1) AS from_bot
+               FROM messages WHERE chat_jid = ? AND rowid < ? AND thread_id IS ?
+               ORDER BY rowid DESC LIMIT 5""",
+            (owner, chat, start, row["thread_id"]),
+        ):
+            context["preceding"].insert(0, dict(message))
+            if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
+                context["preceding"].pop(0)
+                context["preceding_omitted"] = True
+                break
+    # Return whole rows from immediately after the input. The cursor permits
+    # complete review of a busy thread without dropping its middle or its end.
+    cursor = start if after is None else after
+    for index, message in enumerate(
+        conn.execute(
+            """SELECT rowid AS seq, id, thread_id, reply_to_message_id, content, timestamp,
+                  sender = ? AS from_owner, (is_from_me = 1 OR is_bot_message = 1) AS from_bot
+           FROM messages WHERE chat_jid = ? AND rowid > ?
+             AND (thread_id IS ? OR thread_id IS NULL OR reply_to_message_id IN (?, ?))
+           ORDER BY rowid LIMIT 50""",
+            (owner, chat, cursor, row["thread_id"], mid, row["telegram_message_id"]),
+        )
+    ):
+        item = dict(message)
+        seq = item.pop("seq")
+        context["following"].append(item)
+        if index == 49 or len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
+            context["following"].pop()
+            if after is None or cursor > after:
+                context["next_after"] = cursor
+            else:
+                context["unavailable_source"] = "following"
+            return context
+        cursor = seq
+    context["complete"] = True
+    return context
+
+
+def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
+    """False defers an uncertain input; null settles it; text describes an owed reply."""
+    if (
+        not isinstance(reviewed, dict)
+        or len(reviewed) > MAX_OWNER_FLAGS
+        or not all(
+            note is None
+            or note is False
+            or (
+                isinstance(note, str)
+                and note.strip()
+                and len(note) <= 300
+                and note.splitlines() == [note]
+            )
+            for note in reviewed.values()
+        )
+    ):
+        raise ReviewInputError(
+            "Supply reviewed as a map of up to ten IDs to null (settled), false (uncertain), "
+            "or one nonempty line of at most 300 characters (owed)."
+        )
+    if (
+        not isinstance(heading, str)
+        or not heading.strip()
+        or len(heading) > 80
+        or heading.splitlines() != [heading]
+    ):
+        raise ReviewInputError("Supply heading as one nonempty line of at most 80 characters.")
+    if heading not in ("Без ответа:", "No reply:"):
+        heading = "📨 " + escape(heading.strip(), quote=False)
+    owed_count = sum(isinstance(note, str) for note in reviewed.values())
+    overflow = f"\n+{owed_count - 1}" if owed_count > 1 else ""
+    lines = [heading]
+    total = 0
+    unverified = 0
+    unverified_refs = {}
+    zone = None
+    for row in candidates(conn, chat, now):
+        mid = row["id"]
+        if not row["is_owner"]:
+            continue
+        if mid not in reviewed or not owner_pending(row, seen, now):
+            if seen.get(mid) in (OWNER_DEFERRED, OWNER_UNCERTAIN):
+                unverified += 1
+            continue
+        if reviewed[mid] is None:
+            seen[mid] = OWNER_SETTLED
+            continue
+        if reviewed[mid] is False:
+            unverified += 1
+            retry = seen.get(mid) == OWNER_DEFERRED
+            seen[mid] = OWNER_UNCERTAIN if retry_due(row, now) else OWNER_DEFERRED
+            if retry:
+                continue
+        if not unverified_refs and not total:
+            zone = owner_timezone(chat)
+        if reviewed[mid] is False:
+            when, url = owner_reference(chat, row, zone)
+            unverified_refs[mid] = f'<a href="{url}">{when}</a>' if url else when
+            continue
+        total += 1
+        if total <= MAX_OWNER_FLAGS:
+            lines.append(owner_entry(conn, chat, row, zone, reviewed[mid], overflow, heading))
+    payload = {
+        "notice": "",
+        "unverified_refs": unverified_refs,
+        "unverified_owner_count": unverified,
+    }
+    while len(lines) > 1:
+        remaining = total - len(lines) + 1
+        notice = "\n".join(lines + ([f"+{remaining}"] if remaining else []))
+        if notice_size(notice) <= MAX_OWNER_NOTICE_LENGTH:
+            payload["notice"] = notice
+            break
+        lines.pop()
+    return payload
 
 
 def check(conn, chat, now, seen):
@@ -621,20 +812,26 @@ def check(conn, chat, now, seen):
     truncated = False
     main_flag = os.environ.get("NANOCLAW_IS_MAIN")
     is_main = {"1": True, "0": False}.get(main_flag or "")
-    flags = []
-    owner_count = 0
-    zone = None
     data = {}
+    owner_ids = []
+    owner_bytes = 0
     for candidate in candidates(conn, chat, now):
         if candidate["is_owner"]:
-            owner_count += 1
-            if owner_count == 1:
-                zone = owner_timezone(chat)
-            if owner_count <= MAX_OWNER_FLAGS:
-                flags.append(owner_entry(conn, chat, candidate, zone))
+            outcome = seen.get(candidate["id"])
+            if outcome in OWNER_VALUES:
+                current[candidate["id"]] = outcome
+            if owner_pending(candidate, seen, now):
+                size = len(encoded(candidate["id"])) + 1
+                # Leave room for the envelope and ordinary candidates.
+                if len(owner_ids) < MAX_OWNER_FLAGS and owner_bytes + size <= MAX_OUTPUT_BYTES // 2:
+                    owner_ids.append(candidate["id"])
+                    owner_bytes += size
+                    data["owner_ids"] = owner_ids
+                    continue
+                data["truncated"] = True
+            if outcome in (OWNER_DEFERRED, OWNER_UNCERTAIN):
+                data["unverified_owner_count"] = data.get("unverified_owner_count", 0) + 1
             continue
-        if flags and not data:
-            data["owner_notice"] = owner_notice(flags, owner_count)
         # Each candidate is reviewed at most once while it remains eligible.
         if candidate["id"] in seen:
             current[candidate["id"]] = seen[candidate["id"]]
@@ -691,62 +888,115 @@ def check(conn, chat, now, seen):
                 continue
             drops.append(message)
         current[candidate["id"]] = choice
-    if flags and not data:
-        data["owner_notice"] = owner_notice(flags, owner_count)
-    if drops or flags:
+    if drops or owner_ids or data.get("unverified_owner_count"):
         data.update(chat_jid=chat, messages=drops)
     if truncated:
         data["truncated"] = True
-    return {"wake_agent": bool(drops or flags), "data": data}, current
+    return {"wake_agent": bool(drops or owner_ids), "data": data}, current
 
 
-def main():
+def read_review(chat, args):
+    if list(args) not in (["--owner-notice"], ["--owner-context"]) or not main_owner():
+        raise ReviewInputError(
+            "Use --owner-context or --owner-notice in the verified Main owner chat."
+        )
+    try:
+        review = json.load(sys.stdin)
+    except ValueError:
+        raise ReviewInputError(
+            "Pass a valid JSON object on stdin with the current chat_jid."
+        ) from None
+    if not isinstance(review, dict) or review.get("chat_jid") != chat:
+        raise ReviewInputError("Supply the verified current chat_jid in the JSON object.")
+    return review
+
+
+def review_or_check(conn, chat, review):
+    seen = {}
+    version = STATE_VERSION
+    if STATE_PATH.exists():
+        saved = json.loads(STATE_PATH.read_text())
+        if (
+            not isinstance(saved, dict)
+            or type(saved.get("schema_version")) is not int
+            or saved["schema_version"] not in (1, 2, STATE_VERSION)
+            or saved.get("chat_jid") != chat
+            or not isinstance(saved.get("seen"), dict)
+            or not all(
+                isinstance(choice, str)
+                and (
+                    choice in SEEN_VALUES
+                    or (saved["schema_version"] == STATE_VERSION and choice in OWNER_VALUES)
+                )
+                for choice in saved["seen"].values()
+            )
+        ):
+            raise ValueError(
+                "Invalid seen-state; inspect /workspace/state/check-unanswered/seen.json"
+            )
+        version = saved["schema_version"]
+        seen = saved["seen"]
+    now = datetime.now(UTC)
+    if review is not None:
+        before = seen.copy()
+        payload = owner_notice(
+            conn,
+            chat,
+            now,
+            review.get("reviewed"),
+            seen,
+            review.get("heading", OWNER_NOTICE_HEADER),
+        )
+        if seen == before and version == STATE_VERSION:
+            return payload
+    else:
+        payload, seen = check(conn, chat, now, seen)
+    with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            out.write(encoded({"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}))
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(temporary, STATE_PATH)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return payload
+
+
+def main(args=()):
     try:
         chat = os.environ.get("NANOCLAW_CHAT_JID")
         if not chat:
             raise ValueError("NANOCLAW_CHAT_JID required; run in the host's native group context")
-        seen = {}
-        if STATE_PATH.exists():
-            saved = json.loads(STATE_PATH.read_text())
-            if (
-                not isinstance(saved, dict)
-                or type(saved.get("schema_version")) is not int
-                or saved["schema_version"] not in (1, STATE_VERSION)
-                or saved.get("chat_jid") != chat
-                or not isinstance(saved.get("seen"), dict)
-                or not all(
-                    isinstance(choice, str) and choice in SEEN_VALUES
-                    for choice in saved["seen"].values()
-                )
-            ):
-                raise ValueError(
-                    "Invalid seen-state; inspect /workspace/state/check-unanswered/seen.json"
-                )
-            seen = saved["seen"]
         db = Path(os.environ.get("NANOCLAW_DB", "/workspace/store/messages.db"))
         conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            payload, seen = check(conn, chat, datetime.now(timezone.utc), seen)
+            review = read_review(chat, args) if args else None
+            if review is not None and args[0] == "--owner-context":
+                if not isinstance(review.get("id"), str) or not review["id"]:
+                    raise ReviewInputError("Supply one nonempty offered owner ID in the id field.")
+                payload = owner_context(conn, chat, review["id"], review.get("after"))
+            else:
+                STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                STATE_PATH.parent.chmod(0o700)
+                # Serialize precheck and review updates across atomic file replacements.
+                directory = os.open(STATE_PATH.parent, os.O_RDONLY)
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX)
+                    payload = review_or_check(conn, chat, review)
+                finally:
+                    os.close(directory)
         finally:
             conn.close()
-        STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        STATE_PATH.parent.chmod(0o700)
-        with tempfile.NamedTemporaryFile(mode="wb", dir=STATE_PATH.parent, delete=False) as out:
-            temporary = Path(out.name)
-            try:
-                out.write(encoded({"schema_version": STATE_VERSION, "chat_jid": chat, "seen": seen}))
-                out.flush()
-                os.fsync(out.fileno())
-                os.replace(temporary, STATE_PATH)
-            finally:
-                temporary.unlink(missing_ok=True)
     except (OSError, ValueError, sqlite3.Error) as exc:
         # Do not echo untrusted DB/state/provider text through scheduler notices.
         error = (
             f"check-unanswered unavailable ({type(exc).__name__}); verify native "
             "NANOCLAW_CHAT_JID, messages.db schema/read access and seen-state JSON"
         )
+        if isinstance(exc, ReviewInputError):
+            error = f"check-unanswered: {exc}"
         print(error, file=sys.stderr)
         print(json.dumps({"wake_agent": False, "data": {"error": error}}))
         return 1
@@ -755,4 +1005,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

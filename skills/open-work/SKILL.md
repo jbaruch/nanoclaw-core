@@ -18,7 +18,9 @@ skill_file="/absolute/path/to/loaded/SKILL.md"
 python3 "${skill_file%/*}/scripts/open-work.py" list
 ```
 
-Prints `{"items":[...]}`, oldest first. Each item is `{id, text, ref, added}`; `added` is UTC ISO8601. An empty list means nothing is open. Proceed immediately to Step 2.
+Prints `{"items":[...]}`, oldest first. Each item is `{id, text, ref, added}`; `added` is UTC ISO8601. After handling a newer message, resume the interrupted item before the pre-exit check. At that check, read the list and end the turn with any remaining items queued.
+At session start, resume the oldest item that is not waiting on the owner, if any, and finish here.
+For an add or close, proceed immediately to Step 2. On failure, use Step 3.
 
 ## Step 2 — Add or close with the same helper
 
@@ -37,8 +39,8 @@ Proceed immediately to Step 3.
 
 ## Step 3 — Act on the result
 
-- Exit 0: single-line JSON on stdout. Resume the oldest item that is not waiting on the owner.
-- Exit 2: bad input — usage error, empty `TEXT`, or `done` on an id that is not open. Run `list` and retry with a valid id.
+- Exit 0: single-line JSON on stdout. After `add`, start the newly accepted work. After `done`, first resume the item this work interrupted if it is still open and ready. Otherwise resume the oldest item that is not waiting on the owner, if any.
+- Exit 2: bad input — usage error, empty `TEXT`, or `done` on an id that is not open. Correct the arguments and retry. For an unknown id, use `list` to verify which item to close.
 - Exit 1: I/O failure, or a corrupt or unknown-version state file. The helper never overwrites it; report the stderr message to the owner instead of deleting the file.
 
 Finish here.

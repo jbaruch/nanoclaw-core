@@ -855,9 +855,16 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
     monkeypatch.setenv("NANOCLAW_CHAT_JID", chat)
-    message(conn, "42", chat_jid=chat, sender="owner", telegram_message_id="42")
+    message(
+        conn,
+        "42",
+        chat_jid=chat,
+        sender="owner",
+        telegram_message_id="42",
+        content="Send the total.",
+    )
     message(conn, "report", chat_jid=chat, is_from_me=1, content="x" * module.MAX_OUTPUT_BYTES)
-    message(conn, "other", chat_jid=chat, sender="owner", content="private")
+    message(conn, "other", chat_jid=chat, sender="owner", content="Когда выезд?")
     message(conn, "owed", chat_jid=chat, sender="owner")
     first = module.owner_context(conn, chat, "42")
     more = module.owner_context(conn, chat, "42", first["next_after"])
@@ -873,16 +880,16 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
         return json.loads(capsys.readouterr().out)
 
     result = render()
-    assert result["unverified_notice"].splitlines() == [
-        "Не удалось проверить, был ли ответ на сообщение от "
-        '<a href="https://t.me/c/1234567890/42">02.01 05:30</a>.',
-        "Не удалось проверить, был ли ответ на сообщение от 02.01 05:30.",
-    ]
-    assert "Нужен итог." in result["notice"] and "private" not in result["notice"]
+    assert result["unverified_refs"] == {
+        "42": '<a href="https://t.me/c/1234567890/42">02.01 05:30</a>',
+        "other": "02.01 05:30",
+    }
+    assert "Нужен итог." in result["notice"]
+    assert "Когда выезд?" not in result["notice"] and "Send the total." not in result["notice"]
     assert result["unverified_owner_count"] == 2
-    assert render()["unverified_notice"] == ""
+    assert render()["unverified_refs"] == {}
     monkeypatch.setattr(module.datetime, "now", lambda tz: NOW + timedelta(hours=12))
-    assert render()["unverified_notice"] == ""
+    assert render()["unverified_refs"] == {}
 
 
 def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
@@ -898,7 +905,7 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     assert module.check(conn, CHAT, NOW, seen)[0]["data"]["owner_ids"] == ["ask"]
     first = module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen)
     assert first["notice"] == ""
-    assert first["unverified_notice"].endswith("02.01 05:30.")
+    assert first["unverified_refs"] == {"ask": "02.01 05:30"}
     quiet, seen = module.check(conn, CHAT, NOW, seen)
     assert quiet["wake_agent"] is False
     assert quiet["data"]["unverified_owner_count"] == 1
@@ -907,7 +914,8 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     assert retry["data"]["owner_ids"] == ["ask"]
     assert "unverified_owner_count" not in retry["data"]
     second = module.owner_notice(conn, CHAT, later, {"ask": False}, seen)
-    assert second["notice"] == second["unverified_notice"] == ""
+    assert second["notice"] == ""
+    assert second["unverified_refs"] == {}
     explicit, _ = module.check(conn, CHAT, later, seen)
     assert explicit["wake_agent"] is False
     assert explicit["data"]["chat_jid"] == CHAT
@@ -934,7 +942,7 @@ def test_explicit_check_counts_due_retries_outside_batch_and_rechecks_replies(ch
     rendered = module.owner_notice(conn, CHAT, later, reviewed, seen)
     assert rendered["notice"] == ""
     assert rendered["unverified_owner_count"] == 3
-    assert rendered["unverified_notice"] == ""
+    assert rendered["unverified_refs"] == {}
 
 
 @pytest.mark.parametrize("version", [1, 2])

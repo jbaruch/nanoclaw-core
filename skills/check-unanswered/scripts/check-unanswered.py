@@ -761,7 +761,7 @@ def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
     lines = [heading]
     total = 0
     unverified = 0
-    alerts = []
+    unverified_refs = {}
     zone = None
     for row in candidates(conn, chat, now):
         mid = row["id"]
@@ -780,20 +780,18 @@ def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
             seen[mid] = OWNER_UNCERTAIN if retry_due(row, now) else OWNER_DEFERRED
             if retry:
                 continue
-        if not alerts and not total:
+        if not unverified_refs and not total:
             zone = owner_timezone(chat)
         if reviewed[mid] is False:
             when, url = owner_reference(chat, row, zone)
-            if url:
-                when = f'<a href="{url}">{when}</a>'
-            alerts.append(f"Не удалось проверить, был ли ответ на сообщение от {when}.")
+            unverified_refs[mid] = f'<a href="{url}">{when}</a>' if url else when
             continue
         total += 1
         if total <= MAX_OWNER_FLAGS:
             lines.append(owner_entry(conn, chat, row, zone, reviewed[mid], overflow, heading))
     payload = {
         "notice": "",
-        "unverified_notice": "\n".join(alerts),
+        "unverified_refs": unverified_refs,
         "unverified_owner_count": unverified,
     }
     while len(lines) > 1:

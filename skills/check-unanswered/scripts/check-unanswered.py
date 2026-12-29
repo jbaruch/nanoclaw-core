@@ -894,7 +894,23 @@ def check(conn, chat, now, seen):
     return {"wake_agent": bool(drops or owner_ids), "data": data}, current
 
 
-def review_or_check(conn, chat, args):
+def read_review(chat, args):
+    if list(args) not in (["--owner-notice"], ["--owner-context"]) or not main_owner():
+        raise ReviewInputError(
+            "Use --owner-context or --owner-notice in the verified Main owner chat."
+        )
+    try:
+        review = json.load(sys.stdin)
+    except ValueError:
+        raise ReviewInputError(
+            "Pass a valid JSON object on stdin with the current chat_jid."
+        ) from None
+    if not isinstance(review, dict) or review.get("chat_jid") != chat:
+        raise ReviewInputError("Supply the verified current chat_jid in the JSON object.")
+    return review
+
+
+def review_or_check(conn, chat, review):
     seen = {}
     version = STATE_VERSION
     if STATE_PATH.exists():
@@ -920,23 +936,7 @@ def review_or_check(conn, chat, args):
         version = saved["schema_version"]
         seen = saved["seen"]
     now = datetime.now(UTC)
-    if args:
-        if list(args) not in (["--owner-notice"], ["--owner-context"]) or not main_owner():
-            raise ReviewInputError(
-                "Use --owner-context or --owner-notice in the verified Main owner chat."
-            )
-        try:
-            review = json.load(sys.stdin)
-        except ValueError:
-            raise ReviewInputError(
-                "Pass a valid JSON object on stdin with the current chat_jid."
-            ) from None
-        if not isinstance(review, dict) or review.get("chat_jid") != chat:
-            raise ReviewInputError("Supply the verified current chat_jid in the JSON object.")
-        if args[0] == "--owner-context":
-            if not isinstance(review.get("id"), str) or not review["id"]:
-                raise ReviewInputError("Supply one nonempty offered owner ID in the id field.")
-            return owner_context(conn, chat, review["id"], review.get("after"))
+    if review is not None:
         before = seen.copy()
         payload = owner_notice(
             conn,
@@ -971,15 +971,21 @@ def main(args=()):
         conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            STATE_PATH.parent.chmod(0o700)
-            # Serialize precheck and review updates across atomic file replacements.
-            directory = os.open(STATE_PATH.parent, os.O_RDONLY)
-            try:
-                fcntl.flock(directory, fcntl.LOCK_EX)
-                payload = review_or_check(conn, chat, args)
-            finally:
-                os.close(directory)
+            review = read_review(chat, args) if args else None
+            if review is not None and args[0] == "--owner-context":
+                if not isinstance(review.get("id"), str) or not review["id"]:
+                    raise ReviewInputError("Supply one nonempty offered owner ID in the id field.")
+                payload = owner_context(conn, chat, review["id"], review.get("after"))
+            else:
+                STATE_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                STATE_PATH.parent.chmod(0o700)
+                # Serialize precheck and review updates across atomic file replacements.
+                directory = os.open(STATE_PATH.parent, os.O_RDONLY)
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX)
+                    payload = review_or_check(conn, chat, review)
+                finally:
+                    os.close(directory)
         finally:
             conn.close()
     except (OSError, ValueError, sqlite3.Error) as exc:

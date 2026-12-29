@@ -18,7 +18,7 @@ skill_file="/absolute/path/to/loaded/SKILL.md"
 python3 "${skill_file%/*}/scripts/open-work.py" list
 ```
 
-Prints `{"items":[...]}`, oldest first. Each item is `{id, text, ref, added}`; `added` is UTC ISO8601. On a pre-exit check, finish the turn after reading the list. Leave open items queued.
+Prints `{"items":[...]}`, oldest first. Each item is `{id, text, ref, added}`; `added` is UTC ISO8601. After handling a newer message, resume the interrupted item before the pre-exit check. At that check, read the list and end the turn with any remaining items queued.
 At session start, resume the oldest item that is not waiting on the owner, if any, and finish here.
 For an add or close, proceed immediately to Step 2. On failure, use Step 3.
 

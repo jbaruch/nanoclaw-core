@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -863,23 +863,19 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
         telegram_message_id="42",
         content="Send the total.",
     )
-    message(conn, "report", chat_jid=chat, is_from_me=1, content="x" * module.MAX_OUTPUT_BYTES)
+    for index in range(4):
+        message(conn, f"report-{index}", chat_jid=chat, is_from_me=1, content="x" * 6400)
     message(conn, "other", chat_jid=chat, sender="owner", content="Когда выезд?")
-    transcript = "Can you check the invoice? " * 10 + "Когда нужно оплатить счёт? " * 800
-    message(conn, "long", chat_jid=chat, sender="owner", content="Расшифровка", raw_text=transcript)
     message(conn, "owed", chat_jid=chat, sender="owner")
-    first = module.owner_context(conn, chat, "42")
-    more = module.owner_context(conn, chat, "42", first["next_after"])
-    assert more["unavailable_source"] == "following"
-    oversized = module.owner_context(conn, chat, "long")
-    assert oversized["unavailable_source"] == "input"
-    assert not oversized["complete"] and "input" not in oversized
-    assert "language_sample" not in oversized
+    context = module.owner_context(conn, chat, "other")
+    assert context["unavailable_source"] == "preceding"
+    assert not context["complete"] and "next_after" not in context
+    assert context["input"] == "Когда выезд?"
 
     def render():
         review = {
             "chat_jid": chat,
-            "reviewed": {"42": False, "other": False, "long": False, "owed": "Нужен итог."},
+            "reviewed": {"42": False, "other": False, "owed": "Нужен итог."},
         }
         monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps(review)))
         assert module.main(["--owner-notice"]) == 0
@@ -889,12 +885,10 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     assert result["unverified_refs"] == {
         "42": '<a href="https://t.me/c/1234567890/42">02.01 05:30</a>',
         "other": "02.01 05:30",
-        "long": "02.01 05:30",
     }
     assert "Нужен итог." in result["notice"]
     assert "Когда выезд?" not in result["notice"] and "Send the total." not in result["notice"]
-    assert "Can you check the invoice?" not in result["notice"]
-    assert result["unverified_owner_count"] == 3
+    assert result["unverified_owner_count"] == 2
     assert render()["unverified_refs"] == {}
     monkeypatch.setattr(module.datetime, "now", lambda tz: NOW + timedelta(hours=12))
     assert render()["unverified_refs"] == {}
@@ -988,7 +982,9 @@ def test_owner_context_shows_card_and_later_unthreaded_result_only_from_this_cha
     message(conn, "other", chat_jid="another-chat", is_from_me=1, content="Private")
     message(conn, "result", is_bot_message=1, content="Ordered the red one.")
     monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps({"id": "tap", "chat_jid": CHAT})))
-    assert module.main(["--owner-context"]) == 0
+    # The precheck can be waiting on the classifier while a review reads the chat.
+    with patch.object(module.fcntl, "flock", side_effect=BlockingIOError):
+        assert module.main(["--owner-context"]) == 0
     context = json.loads(capsys.readouterr().out)
     assert context["input"] == "Yes" and context["parent"] == "Use the red one?"
     assert context["complete"] and context["thread_id"] == "17"

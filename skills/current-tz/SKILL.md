@@ -20,7 +20,7 @@ python3 "${skill_file%/*}/scripts/read-current-tz.py"
 
 Stdout follows the Scoped current-zone script contract in `rules/temporal-awareness.md`; `local_now` is ISO-8601 with offset, `local_date` is `YYYY-MM-DD` and the diagnostic is on stderr.
 
-Exit codes: `0` — the store was read and `available` is the answer. `1` — the store could not be read (missing file, no `tz_state` table, corruption, permission); stdout still carries the unavailable shape. `2` — CLI misuse. The script never guesses: `home_tz` is not a fallback. Proceed immediately to Step 2.
+Exit codes: `0` — the store was read and `available` is the answer. `1` — the store could not be read (missing file, no `tz_state` table, corruption, permission); stdout still carries the unavailable shape. On exit `2`, report the usage error and stop. For exits `0` and `1`, proceed immediately to Step 2.
 
 ## Step 2 — Act on the result
 
@@ -30,6 +30,7 @@ Exit codes: `0` — the store was read and `available` is the answer. `1` — th
 - `available: false` on exit `0`, scheduling caller that must pick a zone → use the container `$TZ`.
 - Exit `1`, scheduling caller → treat it as a hard failure and surface the stderr diagnostic.
 - Exit `1`, phrasing surface → degrade as for `available: false`.
+- For a local-time comparison on exit `0` or `1`, report the result as unknown if the zone is unavailable and the time lacks an explicit offset. Otherwise resolve the instant and call `Skill(skill: "now-vs-deadline")`.
 - Never read `home_tz` as a stand-in for where the operator is.
 
 For proactive timing examples or contract background, read this reference, relative to this skill:

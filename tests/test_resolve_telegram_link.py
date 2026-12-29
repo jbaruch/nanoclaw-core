@@ -27,6 +27,7 @@ def lookup(tmp_path, monkeypatch):
             "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
             [
                 (CHAT, "1", "1", None, None, "General"),
+                ("whatsapp:123", "1", "1", None, None, "Other service"),
                 (CHAT, "5", "5", None, "1", "Forum General"),
                 (CHAT, "owner-answer:general", None, "5", None, "clicked"),
                 (CHAT, "bot-card", "2", None, "17", "Review card"),
@@ -88,7 +89,8 @@ def test_unverified_reference_does_not_produce_a_link(lookup, ref):
 
 
 def test_non_telegram_chat_is_refused(lookup, monkeypatch):
-    monkeypatch.setenv("NANOCLAW_CHAT_JID", "whatsapp:example")
+    monkeypatch.setenv("NANOCLAW_CHAT_JID", "whatsapp:123")
     code, result = lookup("1")
     assert code == 1
+    assert "Telegram supergroup" in result["error"]
     assert set(result) == {"error"}

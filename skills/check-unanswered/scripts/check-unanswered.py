@@ -539,16 +539,21 @@ IMAGE_PLACEHOLDER = re.compile(
 )
 
 
-def card_text(conn, chat, candidate):
+def parent_content(conn, chat, candidate, *, bot_only):
     parent = candidate["reply_to_message_id"]
     rows = conn.execute(
         """SELECT content FROM messages
            WHERE chat_jid = ? AND (id = ? OR telegram_message_id = ?)
-             AND (is_from_me = 1 OR is_bot_message = 1)
+             AND (NOT ? OR is_from_me = 1 OR is_bot_message = 1)
            LIMIT 2""",
-        (chat, parent, parent),
+        (chat, parent, parent, bot_only),
     ).fetchall()
-    text = rows[0]["content"] if len(rows) == 1 else candidate["reply_to_message_content"]
+    return rows[0]["content"] if len(rows) == 1 else None
+
+
+def card_text(conn, chat, candidate):
+    original = parent_content(conn, chat, candidate, bot_only=True)
+    text = original if original is not None else candidate["reply_to_message_content"]
     # Card rows contain the bot's Telegram HTML. Strip formatting before selecting the first line.
     return unescape(
         re.sub(
@@ -633,60 +638,72 @@ def owner_pending(row, seen, now):
     return outcome not in (OWNER_SETTLED, OWNER_UNCERTAIN)
 
 
-def owner_context(conn, chat, mid):
+def owner_context(conn, chat, mid, after=None):
     """Read one authenticated Main owner input, its parent and recent conversation."""
     columns = {column[1] for column in conn.execute("PRAGMA table_info(messages)")}
     raw = "raw_text" if "raw_text" in columns else "NULL AS raw_text"
     row = conn.execute(
-        f"""SELECT rowid AS seq, thread_id, content, {raw}, reply_to_message_id,
-                   reply_to_message_content FROM messages
+        f"""SELECT rowid AS seq, telegram_message_id, thread_id, content, {raw},
+                   reply_to_message_id FROM messages
             WHERE chat_jid = ? AND id = ? AND sender = ? AND is_from_me = 0
               AND is_bot_message = 0 LIMIT 1""",
         (chat, mid, main_owner()),
     ).fetchone()
     if row is None:
         return {"available": False}
-    # Latest subsequent messages include unthreaded results; keep the thread and
-    # reply IDs so proximity alone never implies the request was settled.
-    parent = card_text(conn, chat, row) if row["reply_to_message_id"] else None
-    context = {
-        "available": True,
-        "input": row["raw_text"] or row["content"],
-        "parent": parent,
-        "thread_id": row["thread_id"],
-        "following": [],
-        "preceding": [],
-        "complete": not row["reply_to_message_id"] or bool(parent),
-    }
-    if len(encoded(context)) + 1 > MAX_OUTPUT_BYTES:
-        return {"available": True, "complete": False}
-    later = conn.execute(
-        """SELECT id, thread_id, reply_to_message_id, content, timestamp,
-                  (is_from_me = 1 OR is_bot_message = 1) AS from_bot
+    start = row["seq"]
+    if after is not None and (type(after) is not int or not start <= after <= 2**63 - 1):
+        raise ReviewInputError("Use the integer next_after returned for this input as after.")
+
+    owner = main_owner()
+    context = {"available": True, "complete": False, "following": []}
+    if after is None:
+        parent = parent_content(conn, chat, row, bot_only=mid.startswith("owner-answer:"))
+        context.update(
+            input=row["raw_text"] or row["content"],
+            parent=parent or None,
+            thread_id=row["thread_id"],
+        )
+        if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
+            return {"available": True, "complete": False}
+        if row["reply_to_message_id"] and not parent:
+            return context
+        # Optional background before the source. Each included row is whole.
+        context["preceding"] = []
+        for message in conn.execute(
+            """SELECT id, reply_to_message_id, content, timestamp, sender = ? AS from_owner,
+                      (is_from_me = 1 OR is_bot_message = 1) AS from_bot
+               FROM messages WHERE chat_jid = ? AND rowid < ? AND thread_id IS ?
+               ORDER BY rowid DESC LIMIT 5""",
+            (owner, chat, start, row["thread_id"]),
+        ):
+            context["preceding"].insert(0, dict(message))
+            if len(encoded(context)) + 40 > MAX_OUTPUT_BYTES:
+                context["preceding"].pop(0)
+                break
+    # Return whole rows from immediately after the input. The cursor permits
+    # complete review of a busy thread without dropping its middle or its end.
+    cursor = start if after is None else after
+    for index, message in enumerate(
+        conn.execute(
+            """SELECT rowid AS seq, id, thread_id, reply_to_message_id, content, timestamp,
+                  sender = ? AS from_owner, (is_from_me = 1 OR is_bot_message = 1) AS from_bot
            FROM messages WHERE chat_jid = ? AND rowid > ?
-             AND (thread_id IS ? OR thread_id IS NULL)
-           ORDER BY rowid DESC LIMIT 21""",
-        (chat, row["seq"], row["thread_id"]),
-    )
-    for index, message in enumerate(later):
-        context["following"].insert(0, dict(message))
-        if index == 20 or len(encoded(context)) + 1 > MAX_OUTPUT_BYTES:
-            context["following"].pop(0)
-            context["complete"] = False
-            break
-    preceding = conn.execute(
-        """SELECT id, reply_to_message_id, content, timestamp,
-                  (is_from_me = 1 OR is_bot_message = 1) AS from_bot
-           FROM messages WHERE chat_jid = ? AND rowid < ? AND thread_id IS ?
-           ORDER BY rowid DESC LIMIT 5""",
-        (chat, row["seq"], row["thread_id"]),
-    )
-    for message in preceding:
-        context["preceding"].insert(0, dict(message))
-        if len(encoded(context)) + 1 > MAX_OUTPUT_BYTES:
-            context["preceding"].pop(0)
-            context["complete"] = False
-            break
+             AND (thread_id IS ? OR thread_id IS NULL OR reply_to_message_id IN (?, ?))
+           ORDER BY rowid LIMIT 21""",
+            (owner, chat, cursor, row["thread_id"], mid, row["telegram_message_id"]),
+        )
+    ):
+        item = dict(message)
+        seq = item.pop("seq")
+        context["following"].append(item)
+        if index == 20 or len(encoded(context)) + 40 > MAX_OUTPUT_BYTES:
+            context["following"].pop()
+            if after is None or cursor > after:
+                context["next_after"] = cursor
+            return context
+        cursor = seq
+    context["complete"] = True
     return context
 
 
@@ -879,7 +896,7 @@ def review_or_check(conn, chat, args):
         if args[0] == "--owner-context":
             if not isinstance(review.get("id"), str) or not review["id"]:
                 raise ReviewInputError("Supply one nonempty offered owner ID in the id field.")
-            return owner_context(conn, chat, review["id"])
+            return owner_context(conn, chat, review["id"], review.get("after"))
         before = seen.copy()
         notice = owner_notice(
             conn,

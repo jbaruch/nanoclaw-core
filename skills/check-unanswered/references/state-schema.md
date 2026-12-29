@@ -82,6 +82,10 @@ ID and that fingerprint at the end of a line under `⏳`, `Без ответа:`
 and may prefix the header with `[M] `. The matcher also accepts the previous
 `Unresolved owner inputs` header and its legacy per-input receipt line. This covers
 standalone cadence notices and notices threaded to explicit check requests.
+The context lookup reads full messages oldest first after the input, including
+same-thread messages, unthreaded results and direct replies. A `next_after`
+cursor continues a bounded page in the same chat. A source that cannot fit even
+on an empty page, or a missing linked parent, leaves the outcome uncertain.
 Selection alone records no owner disposition. Version 3 adds `owner_settled`
 for an explicitly confirmed settlement, `owner_deferred` for an uncertain input
 to review once more after it reaches twelve hours of age, and `owner_uncertain`

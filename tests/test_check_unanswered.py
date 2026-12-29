@@ -914,6 +914,31 @@ def test_owner_context_shows_card_and_later_unthreaded_result_only_from_this_cha
     assert [row["content"] for row in context["following"]] == ["Ordered the red one."]
 
 
+def test_busy_owner_thread_pages_from_first_result_through_later_cancellation(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(conn, sender="owner", thread_id="17", telegram_message_id="777")
+    message(conn, "result", content="Delivered", is_bot_message=1)
+    for index in range(20):
+        message(conn, str(index), content="Another subject")
+    message(
+        conn,
+        "cancel",
+        content="Cancel this",
+        thread_id="elsewhere",
+        sender="owner",
+        reply_to_message_id="777",
+    )
+    first = module.owner_context(conn, CHAT, "ask")
+    assert first["following"][0]["content"] == "Delivered"
+    assert len(first["following"]) == 20 and not first["complete"]
+    last = module.owner_context(conn, CHAT, "ask", first["next_after"])
+    assert last["complete"] and "next_after" not in last
+    assert [row["id"] for row in last["following"]] == ["19", "cancel"]
+    assert last["following"][-1]["from_owner"] == 1
+
+
 def test_invalid_review_explains_repair_without_echo(checker, monkeypatch, capsys):
     module, _ = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")

@@ -695,9 +695,10 @@ def owner_context(conn, chat, mid, after=None):
             (owner, chat, start, row["thread_id"]),
         ):
             context["preceding"].insert(0, dict(message))
-            if len(encoded(context)) + 40 > MAX_OUTPUT_BYTES:
+            if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
                 context["preceding"].pop(0)
-                return {**context, "unavailable_source": "preceding"}
+                context["preceding_omitted"] = True
+                break
     # Return whole rows from immediately after the input. The cursor permits
     # complete review of a busy thread without dropping its middle or its end.
     cursor = start if after is None else after

@@ -868,8 +868,7 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     message(conn, "other", chat_jid=chat, sender="owner", content="Когда выезд?")
     message(conn, "owed", chat_jid=chat, sender="owner")
     context = module.owner_context(conn, chat, "other")
-    assert context["unavailable_source"] == "preceding"
-    assert not context["complete"] and "next_after" not in context
+    assert context["preceding_omitted"] and context["complete"]
     assert context["input"] == "Когда выезд?"
 
     def render():
@@ -1041,15 +1040,34 @@ def test_missing_card_with_complete_quote_can_reach_an_owed_notice(checker, monk
     assert not clipped["complete"] and clipped["unavailable_source"] == "parent"
 
 
-def test_unlinked_followup_with_oversized_preceding_source_is_incomplete(checker, monkeypatch):
+def test_unlinked_followup_marks_omitted_subject(checker, monkeypatch):
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
     message(conn, "subject", content="x" * module.MAX_OUTPUT_BYTES)
     message(conn, "followup", sender="owner", content="Send it Friday.")
     context = module.owner_context(conn, CHAT, "followup")
-    assert not context["complete"] and "next_after" not in context
-    assert context["unavailable_source"] == "preceding"
+    assert context["preceding"] == [] and context["preceding_omitted"]
+
+
+def test_owner_context_keeps_recent_reports_and_reads_reply_after_overflow(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    message(conn, "card", is_from_me=1, thread_id="17")
+    for index in range(4):
+        message(conn, f"report-{index}", is_from_me=1, content="x" * 6400)
+    message(conn, "request", sender="owner", reply_to_message_id="card")
+    message(conn, "reply", is_from_me=1, reply_to_message_id="request")
+
+    context = module.owner_context(conn, CHAT, "request")
+    assert context["complete"] and "next_after" not in context
+    assert "unavailable_source" not in context
+    assert context["parent"]
+    assert context["preceding_omitted"] is True
+    assert [row["id"] for row in context["preceding"]] == ["report-1", "report-2", "report-3"]
+    assert [row["id"] for row in context["following"]] == ["reply"]
+    assert len(module.encoded(context)) <= module.MAX_OUTPUT_BYTES
 
 
 def test_explicit_check_counts_only_still_unverified_inputs(checker, monkeypatch):

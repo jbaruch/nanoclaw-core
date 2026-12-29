@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.204 — 2026-12-29
+
+- Publish ACR and Tessl at the reviewed version after checking both manifests in PRs (#183).
+
 ## 0.1.203 — 2026-12-29
 
 - fix(current-tz): clarify when a local time can be compared (#186)

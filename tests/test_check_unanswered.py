@@ -865,7 +865,8 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     )
     message(conn, "report", chat_jid=chat, is_from_me=1, content="x" * module.MAX_OUTPUT_BYTES)
     message(conn, "other", chat_jid=chat, sender="owner", content="Когда выезд?")
-    transcript = "Can you check the invoice? " * 1000
+    prefix = "00:00:01 " * 24
+    transcript = prefix + "Can you check the invoice? " * 1000
     message(conn, "long", chat_jid=chat, sender="owner", content="Расшифровка", raw_text=transcript)
     message(conn, "owed", chat_jid=chat, sender="owner")
     first = module.owner_context(conn, chat, "42")
@@ -875,7 +876,7 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     assert oversized["unavailable_source"] == "input"
     assert not oversized["complete"] and "input" not in oversized
     hint = oversized["language_sample"]
-    assert hint.startswith("Can you check the invoice?") and transcript.startswith(hint)
+    assert hint.startswith("Can you check the invoice?") and transcript.startswith(prefix + hint)
     assert len(hint) <= 200
 
     def render():

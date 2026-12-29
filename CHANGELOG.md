@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.202 — 2026-12-29
+
+- chore(deps): update non-major dependencies (#177)
+
 ## 0.1.201 — 2026-12-29
 
 - test(core): close gaps in the parallel suite audit (#184)

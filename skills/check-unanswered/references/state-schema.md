@@ -94,8 +94,11 @@ for an explicitly confirmed settlement, `owner_deferred` for an uncertain input
 to review once more after it reaches twelve hours of age, and `owner_uncertain`
 for an input still unclear at or after that point. These outcomes expire with the
 24-hour candidate window. The precheck reports `data.unverified_owner_count` for
-still-eligible deferred or uncertain inputs outside the current review. It omits
-zero counts. A positive count alone leaves `wake_agent` false.
+still-eligible deferred or uncertain inputs outside the offered batch, including
+retries that did not fit. It omits zero counts. A positive count alone leaves
+`wake_agent` false. The renderer returns the current `unverified_owner_count`
+alongside `notice`, including newly accepted uncertain outcomes. This total
+supersedes the precheck count.
 An ordinary classifier choice, including a legacy
 `addressed_inline`, never settles a verified owner input. Owed inputs remain
 eligible until delivery receipts arrive. Only reviewed owed items count toward +N.

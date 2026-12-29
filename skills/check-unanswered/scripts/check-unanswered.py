@@ -753,15 +753,21 @@ def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
     overflow = f"\n+{owed_count - 1}" if owed_count > 1 else ""
     lines = [heading]
     total = 0
+    unverified = 0
     zone = None
     for row in candidates(conn, chat, now):
         mid = row["id"]
-        if not row["is_owner"] or mid not in reviewed or not owner_pending(row, seen, now):
+        if not row["is_owner"]:
+            continue
+        if mid not in reviewed or not owner_pending(row, seen, now):
+            if seen.get(mid) in (OWNER_DEFERRED, OWNER_UNCERTAIN):
+                unverified += 1
             continue
         if reviewed[mid] is None:
             seen[mid] = OWNER_SETTLED
             continue
         if reviewed[mid] is False:
+            unverified += 1
             seen[mid] = OWNER_UNCERTAIN if retry_due(row, now) else OWNER_DEFERRED
             continue
         total += 1
@@ -773,9 +779,9 @@ def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
         remaining = total - len(lines) + 1
         notice = "\n".join(lines + ([f"+{remaining}"] if remaining else []))
         if notice_size(notice) <= MAX_OWNER_NOTICE_LENGTH:
-            return notice
+            return {"notice": notice, "unverified_owner_count": unverified}
         lines.pop()
-    return ""
+    return {"notice": "", "unverified_owner_count": unverified}
 
 
 def check(conn, chat, now, seen):
@@ -793,18 +799,17 @@ def check(conn, chat, now, seen):
             outcome = seen.get(candidate["id"])
             if outcome in OWNER_VALUES:
                 current[candidate["id"]] = outcome
-            if not owner_pending(candidate, seen, now):
-                if outcome in (OWNER_DEFERRED, OWNER_UNCERTAIN):
-                    data["unverified_owner_count"] = data.get("unverified_owner_count", 0) + 1
-                continue
-            size = len(encoded(candidate["id"])) + 1
-            # Leave room for the envelope and ordinary candidates.
-            if len(owner_ids) < MAX_OWNER_FLAGS and owner_bytes + size <= MAX_OUTPUT_BYTES // 2:
-                owner_ids.append(candidate["id"])
-                owner_bytes += size
-                data["owner_ids"] = owner_ids
-            else:
+            if owner_pending(candidate, seen, now):
+                size = len(encoded(candidate["id"])) + 1
+                # Leave room for the envelope and ordinary candidates.
+                if len(owner_ids) < MAX_OWNER_FLAGS and owner_bytes + size <= MAX_OUTPUT_BYTES // 2:
+                    owner_ids.append(candidate["id"])
+                    owner_bytes += size
+                    data["owner_ids"] = owner_ids
+                    continue
                 data["truncated"] = True
+            if outcome in (OWNER_DEFERRED, OWNER_UNCERTAIN):
+                data["unverified_owner_count"] = data.get("unverified_owner_count", 0) + 1
             continue
         # Each candidate is reviewed at most once while it remains eligible.
         if candidate["id"] in seen:
@@ -913,7 +918,7 @@ def review_or_check(conn, chat, args):
                 raise ReviewInputError("Supply one nonempty offered owner ID in the id field.")
             return owner_context(conn, chat, review["id"], review.get("after"))
         before = seen.copy()
-        notice = owner_notice(
+        payload = owner_notice(
             conn,
             chat,
             now,
@@ -921,7 +926,6 @@ def review_or_check(conn, chat, args):
             seen,
             review.get("heading", OWNER_NOTICE_HEADER),
         )
-        payload = {"notice": notice}
         if seen == before and version == STATE_VERSION:
             return payload
     else:

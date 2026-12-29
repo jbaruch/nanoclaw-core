@@ -180,7 +180,7 @@ def test_bot_reaction_excludes_candidate_without_calling_jev(checker, monkeypatc
 
 def render_offered(module, conn, chat, payload, now=NOW):
     owed = dict.fromkeys(payload["data"]["owner_ids"], "Нужен ответ.")
-    return module.owner_notice(conn, chat, now, owed, {})
+    return module.owner_notice(conn, chat, now, owed, {})["notice"]
 
 
 @pytest.mark.parametrize("reply_to", [None, "explicit-check"])
@@ -860,7 +860,7 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     assert ordinary["data"]["messages"][0]["id"] == "ask"
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
     assert module.check(conn, CHAT, NOW, seen)[0]["data"]["owner_ids"] == ["ask"]
-    assert module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen) == ""
+    assert module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen)["notice"] == ""
     quiet, seen = module.check(conn, CHAT, NOW, seen)
     assert quiet["wake_agent"] is False
     assert quiet["data"]["unverified_owner_count"] == 1
@@ -868,12 +868,33 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     retry, seen = module.check(conn, CHAT, later, seen)
     assert retry["data"]["owner_ids"] == ["ask"]
     assert "unverified_owner_count" not in retry["data"]
-    assert module.owner_notice(conn, CHAT, later, {"ask": False}, seen) == ""
+    assert module.owner_notice(conn, CHAT, later, {"ask": False}, seen)["notice"] == ""
     explicit, _ = module.check(conn, CHAT, later, seen)
     assert explicit["wake_agent"] is False
     assert explicit["data"]["chat_jid"] == CHAT
     assert explicit["data"]["unverified_owner_count"] == 1
     ask.assert_called_once()
+
+
+def test_explicit_check_counts_due_retries_outside_batch_and_rechecks_replies(checker, monkeypatch):
+    module, conn = checker
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    ids = [str(i) for i in range(11)]
+    for mid in ids:
+        message(conn, mid, sender="owner")
+    seen = dict.fromkeys(ids, module.OWNER_DEFERRED)
+    later = NOW + timedelta(hours=12)
+    payload, seen = module.check(conn, CHAT, later, seen)
+    assert payload["data"]["owner_ids"] == ids[:10]
+    assert payload["data"]["unverified_owner_count"] == 1
+
+    message(conn, "answer", is_from_me=1, reply_to_message_id="0", timestamp=later.isoformat())
+    reviewed = dict.fromkeys(ids[:10], None)
+    reviewed["0"] = reviewed["1"] = False
+    rendered = module.owner_notice(conn, CHAT, later, reviewed, seen)
+    assert rendered["notice"] == ""
+    assert rendered["unverified_owner_count"] == 2
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -961,7 +982,7 @@ def test_missing_card_with_complete_quote_can_reach_an_owed_notice(checker, monk
     assert context["complete"] and context["parent"] == "Order the red one?"
     notice = module.owner_notice(
         conn, CHAT, NOW, {mid: "Order confirmation is owed."}, {}, "No reply:"
-    )
+    )["notice"]
     assert "Order the red one?" in notice and "Order confirmation is owed." in notice
     conn.execute("UPDATE messages SET reply_to_message_content = ? WHERE id = ?", ("📦" * 100, mid))
     clipped = module.owner_context(conn, CHAT, mid)
@@ -987,7 +1008,7 @@ def test_explicit_check_counts_only_still_unverified_inputs(checker, monkeypatch
         message(conn, mid, sender="owner")
     reviewed = {"unfinished": False, "unclear": False, "settled": None}
     seen = {}
-    assert module.owner_notice(conn, CHAT, NOW, reviewed, seen) == ""
+    assert module.owner_notice(conn, CHAT, NOW, reviewed, seen)["notice"] == ""
     message(conn, "new", sender="owner")
     payload, seen = module.check(conn, CHAT, NOW, seen)
     assert payload["data"]["unverified_owner_count"] == 2
@@ -1017,7 +1038,7 @@ def test_single_oversized_original_keeps_the_owed_reply_and_link(checker, monkey
     message(
         conn, "42", chat_jid=chat, sender="owner", content="📦" * 2000, telegram_message_id="42"
     )
-    notice = module.owner_notice(conn, chat, NOW, {"42": "Нужен расчёт доставки."}, {})
+    notice = module.owner_notice(conn, chat, NOW, {"42": "Нужен расчёт доставки."}, {})["notice"]
     assert 'href="https://t.me/c/1234567890/42"' in notice
     assert notice.endswith("Нужен расчёт доставки." + module.receipt_marker(chat, "42"))
     assert len(("[M] " + notice).encode("utf-16-le")) // 2 <= 3500

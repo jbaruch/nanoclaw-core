@@ -85,10 +85,8 @@ standalone cadence notices and notices threaded to explicit check requests.
 The context lookup reads full messages oldest first after the input, including
 same-thread messages, unthreaded results and direct replies. A `next_after`
 cursor continues a bounded page in the same chat. Up to two continuation pages are read per wake across all owner IDs. A
-source that cannot fit the page leaves the outcome uncertain. For an oversized
-owner input, `language_sample` starts at the first letter and serves only to
-localize the uncertainty line. It is empty when the input has no letters.
-If the parent row is missing, a complete stored reply quote can supply its text. The host truncates
+source that cannot fit the page leaves the outcome uncertain. If the parent row
+is missing, a complete stored reply quote can supply its text. The host truncates
 typed quotes after 200 UTF-16 units and silently slices button-card quotes at
 200, so a possibly clipped copy cannot establish the outcome.
 Selection alone records no owner disposition. Version 3 adds `owner_settled`

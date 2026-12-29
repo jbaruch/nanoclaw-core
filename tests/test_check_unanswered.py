@@ -865,8 +865,7 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     )
     message(conn, "report", chat_jid=chat, is_from_me=1, content="x" * module.MAX_OUTPUT_BYTES)
     message(conn, "other", chat_jid=chat, sender="owner", content="Когда выезд?")
-    prefix = "00:00:01 " * 24
-    transcript = prefix + "Can you check the invoice? " * 1000
+    transcript = "Can you check the invoice? " * 10 + "Когда нужно оплатить счёт? " * 800
     message(conn, "long", chat_jid=chat, sender="owner", content="Расшифровка", raw_text=transcript)
     message(conn, "owed", chat_jid=chat, sender="owner")
     first = module.owner_context(conn, chat, "42")
@@ -875,9 +874,7 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     oversized = module.owner_context(conn, chat, "long")
     assert oversized["unavailable_source"] == "input"
     assert not oversized["complete"] and "input" not in oversized
-    hint = oversized["language_sample"]
-    assert hint.startswith("Can you check the invoice?") and transcript.startswith(prefix + hint)
-    assert len(hint) <= 200
+    assert "language_sample" not in oversized
 
     def render():
         review = {
@@ -896,7 +893,7 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     }
     assert "Нужен итог." in result["notice"]
     assert "Когда выезд?" not in result["notice"] and "Send the total." not in result["notice"]
-    assert hint not in result["notice"]
+    assert "Can you check the invoice?" not in result["notice"]
     assert result["unverified_owner_count"] == 3
     assert render()["unverified_refs"] == {}
     monkeypatch.setattr(module.datetime, "now", lambda tz: NOW + timedelta(hours=12))

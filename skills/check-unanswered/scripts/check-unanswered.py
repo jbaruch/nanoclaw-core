@@ -681,14 +681,7 @@ def owner_context(conn, chat, mid, after=None):
         if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
             context["parent"] = None
             if len(encoded(context)) + 64 > MAX_OUTPUT_BYTES:
-                text = context["input"]
-                start_letter = next((i for i, char in enumerate(text) if char.isalpha()), len(text))
-                return {
-                    "available": True,
-                    "complete": False,
-                    "unavailable_source": "input",
-                    "language_sample": text[start_letter : start_letter + 200],
-                }
+                return {"available": True, "complete": False, "unavailable_source": "input"}
             return {**context, "unavailable_source": "parent"}
         if row["reply_to_message_id"] and not parent:
             return {**context, "unavailable_source": "parent"}

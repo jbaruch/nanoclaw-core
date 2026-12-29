@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.203 — 2026-12-29
+
+- fix(current-tz): clarify when a local time can be compared (#186)
+
 ## 0.1.202 — 2026-12-29
 
 - chore(deps): update non-major dependencies (#177)

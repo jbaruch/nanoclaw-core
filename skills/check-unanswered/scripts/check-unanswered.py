@@ -565,13 +565,35 @@ def card_text(conn, chat, candidate):
     )
 
 
-def owner_entry(conn, chat, candidate, zone, owed, overflow, heading):
+def owner_reference(chat, candidate, zone):
     message_id = candidate["id"]
     is_tap = message_id.startswith("owner-answer:")
     instant = datetime.fromisoformat(candidate["timestamp"])
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=UTC)
     local = instant.astimezone(zone or UTC)
+    resolved = helper_result(
+        "query-history/scripts/resolve-telegram-link.py",
+        "--",
+        message_id,
+        chat=chat,
+        failure_hint=(
+            f"Omitted the link for message {message_id!r} in chat {chat!r}. "
+            "Check that NANOCLAW_DB points to a readable message store and rerun "
+            "the installed query-history helper for this message in this chat."
+        ),
+    )
+    url = resolved.get("url")
+    if resolved.get("chat_jid") != chat or resolved.get("linked_button_card") != is_tap:
+        url = None
+    when = f"{local:%d.%m %H:%M}" + ("" if zone is not None else " UTC")
+    return when, url
+
+
+def owner_entry(conn, chat, candidate, zone, owed, overflow, heading):
+    message_id = candidate["id"]
+    is_tap = message_id.startswith("owner-answer:")
+    when, url = owner_reference(chat, candidate, zone)
     text = candidate["content"] or ""
     if not is_tap and candidate["raw_text"] is not None:
         # The sender's own text or caption; `content` adds host wrappers to it.
@@ -588,26 +610,11 @@ def owner_entry(conn, chat, candidate, zone, owed, overflow, heading):
         escape(card_text(conn, chat, candidate).partition("\n")[0], quote=False) if is_tap else ""
     )
 
-    resolved = helper_result(
-        "query-history/scripts/resolve-telegram-link.py",
-        "--",
-        message_id,
-        chat=chat,
-        failure_hint=(
-            f"Omitted the link for message {message_id!r} in chat {chat!r}. "
-            "Check that NANOCLAW_DB points to a readable message store and rerun "
-            "the installed query-history helper for this message in this chat."
-        ),
-    )
-    url = resolved.get("url")
-    if resolved.get("chat_jid") != chat or resolved.get("linked_button_card") != is_tap:
-        url = None
     excerpt = f"«{card if is_tap else preview}»"
     if url:
         excerpt = f'<a href="{url}">{excerpt}</a>'
     if is_tap:
         excerpt = f"👆 «{preview}» → {excerpt}"
-    when = f"{local:%d.%m %H:%M}" + ("" if zone is not None else " UTC")
     suffix = f"\n{escape(owed, quote=False)}{receipt_marker(chat, message_id)}"
     entry = f"• {when} · {excerpt}{suffix}"
     # A single original can exceed the entire Telegram notice budget.
@@ -754,6 +761,7 @@ def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
     lines = [heading]
     total = 0
     unverified = 0
+    alerts = []
     zone = None
     for row in candidates(conn, chat, now):
         mid = row["id"]
@@ -768,20 +776,34 @@ def owner_notice(conn, chat, now, reviewed, seen, heading=OWNER_NOTICE_HEADER):
             continue
         if reviewed[mid] is False:
             unverified += 1
+            retry = seen.get(mid) == OWNER_DEFERRED
             seen[mid] = OWNER_UNCERTAIN if retry_due(row, now) else OWNER_DEFERRED
+            if retry:
+                continue
+        if not alerts and not total:
+            zone = owner_timezone(chat)
+        if reviewed[mid] is False:
+            when, url = owner_reference(chat, row, zone)
+            if url:
+                when = f'<a href="{url}">{when}</a>'
+            alerts.append(f"Не удалось проверить, был ли ответ на сообщение от {when}.")
             continue
         total += 1
-        if total == 1:
-            zone = owner_timezone(chat)
         if total <= MAX_OWNER_FLAGS:
             lines.append(owner_entry(conn, chat, row, zone, reviewed[mid], overflow, heading))
+    payload = {
+        "notice": "",
+        "unverified_notice": "\n".join(alerts),
+        "unverified_owner_count": unverified,
+    }
     while len(lines) > 1:
         remaining = total - len(lines) + 1
         notice = "\n".join(lines + ([f"+{remaining}"] if remaining else []))
         if notice_size(notice) <= MAX_OWNER_NOTICE_LENGTH:
-            return {"notice": notice, "unverified_owner_count": unverified}
+            payload["notice"] = notice
+            break
         lines.pop()
-    return {"notice": "", "unverified_owner_count": unverified}
+    return payload
 
 
 def check(conn, chat, now, seen):

@@ -2,7 +2,7 @@
 
 ## 0.1.204 — 2026-12-29
 
-- fix(check-unanswered): review Main requests before reporting what is owed
+- fix(check-unanswered): explain outstanding Main replies and flag each unverified message once
 - Leave suspected Main owner inputs to the default session and distinguish pre-exit queue checks from starting accepted work.
 
 ## 0.1.203 — 2026-12-29

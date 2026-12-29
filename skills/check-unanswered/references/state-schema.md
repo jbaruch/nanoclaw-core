@@ -99,6 +99,14 @@ retries that did not fit. It omits zero counts. A positive count alone leaves
 `wake_agent` false. The renderer returns the current `unverified_owner_count`
 alongside `notice`, including newly accepted uncertain outcomes. This total
 supersedes the precheck count.
+
+The renderer returns `unverified_notice` on the first uncertain decision for
+each eligible input. Each line gives the local time and links it to the original
+message or button card when available. The existing deferred or uncertain value
+records that the renderer offered the line. A retry can still establish a reply
+owed or a settlement. The line carries no settlement fingerprint. The script
+writes the decision before sending, so a failed send can lose that line.
+
 An ordinary classifier choice, including a legacy
 `addressed_inline`, never settles a verified owner input. Owed inputs remain
 eligible until delivery receipts arrive. Only reviewed owed items count toward +N.

@@ -849,6 +849,42 @@ def test_render_only_confirmed_owed_within_telegram_bound(checker, monkeypatch, 
     assert following["data"]["owner_ids"] == ["a", "b", "c"]
 
 
+def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypatch, capsys):
+    module, conn = checker
+    chat = "tg:-1001234567890"
+    monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
+    monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
+    monkeypatch.setenv("NANOCLAW_CHAT_JID", chat)
+    message(conn, "42", chat_jid=chat, sender="owner", telegram_message_id="42")
+    message(conn, "report", chat_jid=chat, is_from_me=1, content="x" * module.MAX_OUTPUT_BYTES)
+    message(conn, "other", chat_jid=chat, sender="owner", content="private")
+    message(conn, "owed", chat_jid=chat, sender="owner")
+    first = module.owner_context(conn, chat, "42")
+    more = module.owner_context(conn, chat, "42", first["next_after"])
+    assert more["unavailable_source"] == "following"
+
+    def render():
+        review = {
+            "chat_jid": chat,
+            "reviewed": {"42": False, "other": False, "owed": "Нужен итог."},
+        }
+        monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps(review)))
+        assert module.main(["--owner-notice"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    result = render()
+    assert result["unverified_notice"].splitlines() == [
+        "Не удалось проверить, был ли ответ на сообщение от "
+        '<a href="https://t.me/c/1234567890/42">02.01 05:30</a>.',
+        "Не удалось проверить, был ли ответ на сообщение от 02.01 05:30.",
+    ]
+    assert "Нужен итог." in result["notice"] and "private" not in result["notice"]
+    assert result["unverified_owner_count"] == 2
+    assert render()["unverified_notice"] == ""
+    monkeypatch.setattr(module.datetime, "now", lambda tz: NOW + timedelta(hours=12))
+    assert render()["unverified_notice"] == ""
+
+
 def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     checker, monkeypatch
 ):
@@ -860,7 +896,9 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     assert ordinary["data"]["messages"][0]["id"] == "ask"
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
     assert module.check(conn, CHAT, NOW, seen)[0]["data"]["owner_ids"] == ["ask"]
-    assert module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen)["notice"] == ""
+    first = module.owner_notice(conn, CHAT, NOW, {"ask": False}, seen)
+    assert first["notice"] == ""
+    assert first["unverified_notice"].endswith("02.01 05:30.")
     quiet, seen = module.check(conn, CHAT, NOW, seen)
     assert quiet["wake_agent"] is False
     assert quiet["data"]["unverified_owner_count"] == 1
@@ -868,7 +906,8 @@ def test_ordinary_classifier_cannot_settle_owner_and_uncertainty_has_one_retry(
     retry, seen = module.check(conn, CHAT, later, seen)
     assert retry["data"]["owner_ids"] == ["ask"]
     assert "unverified_owner_count" not in retry["data"]
-    assert module.owner_notice(conn, CHAT, later, {"ask": False}, seen)["notice"] == ""
+    second = module.owner_notice(conn, CHAT, later, {"ask": False}, seen)
+    assert second["notice"] == second["unverified_notice"] == ""
     explicit, _ = module.check(conn, CHAT, later, seen)
     assert explicit["wake_agent"] is False
     assert explicit["data"]["chat_jid"] == CHAT
@@ -880,21 +919,22 @@ def test_explicit_check_counts_due_retries_outside_batch_and_rechecks_replies(ch
     module, conn = checker
     monkeypatch.setenv("NANOCLAW_IS_MAIN", "1")
     monkeypatch.setenv("NANOCLAW_OWNER_SENDER_ID", "owner")
-    ids = [str(i) for i in range(11)]
+    ids = [str(i) for i in range(12)]
     for mid in ids:
         message(conn, mid, sender="owner")
     seen = dict.fromkeys(ids, module.OWNER_DEFERRED)
     later = NOW + timedelta(hours=12)
     payload, seen = module.check(conn, CHAT, later, seen)
     assert payload["data"]["owner_ids"] == ids[:10]
-    assert payload["data"]["unverified_owner_count"] == 1
+    assert payload["data"]["unverified_owner_count"] == 2
 
     message(conn, "answer", is_from_me=1, reply_to_message_id="0", timestamp=later.isoformat())
     reviewed = dict.fromkeys(ids[:10], None)
     reviewed["0"] = reviewed["1"] = False
     rendered = module.owner_notice(conn, CHAT, later, reviewed, seen)
     assert rendered["notice"] == ""
-    assert rendered["unverified_owner_count"] == 2
+    assert rendered["unverified_owner_count"] == 3
+    assert rendered["unverified_notice"] == ""
 
 
 @pytest.mark.parametrize("version", [1, 2])

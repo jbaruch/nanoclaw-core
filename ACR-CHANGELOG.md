@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.202 — 2026-12-29
+
+- fix(current-tz): clarify when a local time can be compared
+
 ## 0.1.199
 
 - Correct the host migration for `messages.gate_verdict` to 047 in the check-unanswered schema reference.

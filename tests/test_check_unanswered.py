@@ -865,15 +865,23 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     )
     message(conn, "report", chat_jid=chat, is_from_me=1, content="x" * module.MAX_OUTPUT_BYTES)
     message(conn, "other", chat_jid=chat, sender="owner", content="Когда выезд?")
+    transcript = "Can you check the invoice? " * 1000
+    message(conn, "long", chat_jid=chat, sender="owner", content="Расшифровка", raw_text=transcript)
     message(conn, "owed", chat_jid=chat, sender="owner")
     first = module.owner_context(conn, chat, "42")
     more = module.owner_context(conn, chat, "42", first["next_after"])
     assert more["unavailable_source"] == "following"
+    oversized = module.owner_context(conn, chat, "long")
+    assert oversized["unavailable_source"] == "input"
+    assert not oversized["complete"] and "input" not in oversized
+    hint = oversized["language_sample"]
+    assert hint.startswith("Can you check the invoice?") and transcript.startswith(hint)
+    assert len(hint) <= 200
 
     def render():
         review = {
             "chat_jid": chat,
-            "reviewed": {"42": False, "other": False, "owed": "Нужен итог."},
+            "reviewed": {"42": False, "other": False, "long": False, "owed": "Нужен итог."},
         }
         monkeypatch.setattr(module.sys, "stdin", StringIO(json.dumps(review)))
         assert module.main(["--owner-notice"]) == 0
@@ -883,10 +891,12 @@ def test_scheduled_check_identifies_each_unverified_input_once(checker, monkeypa
     assert result["unverified_refs"] == {
         "42": '<a href="https://t.me/c/1234567890/42">02.01 05:30</a>',
         "other": "02.01 05:30",
+        "long": "02.01 05:30",
     }
     assert "Нужен итог." in result["notice"]
     assert "Когда выезд?" not in result["notice"] and "Send the total." not in result["notice"]
-    assert result["unverified_owner_count"] == 2
+    assert hint not in result["notice"]
+    assert result["unverified_owner_count"] == 3
     assert render()["unverified_refs"] == {}
     monkeypatch.setattr(module.datetime, "now", lambda tz: NOW + timedelta(hours=12))
     assert render()["unverified_refs"] == {}

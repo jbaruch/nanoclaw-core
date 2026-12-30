@@ -3,8 +3,8 @@
 
 The host supplies NANOCLAW_CHAT_JID, its native messages.db (filtered for
 untrusted groups), and a per-group /workspace/state mount. Never widen either
-scope. OneCLI supplies TypeSafe authentication through HTTPS_PROXY/the mounted
-CA; this script holds no key. No request retries or alternate classifiers.
+scope. The host supplies the Jev gateway in JEV_ENDPOINT.
+No request retries or alternate classifiers.
 
 """
 
@@ -473,11 +473,15 @@ def load_jev():
             break
         client = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(client)
+        if getattr(client, "ENDPOINT_ENV", None) != "JEV_ENDPOINT":
+            raise ImportError("Installed Jev client lacks JEV_ENDPOINT support")
         return client
     raise FileNotFoundError("No usable installed Jev client")
 
 
 def classify(state):
+    if not os.environ.get("JEV_ENDPOINT", "").strip():
+        raise ValueError("Jev classifier unavailable: JEV_ENDPOINT is missing")
     client = load_jev()
     try:
         answer = client.ask(state, {"drop": QUESTION}, model=MODEL, long_context=True)["drop"]
@@ -862,7 +866,7 @@ def check(conn, chat, now, seen):
                 # Neither provider bodies nor exception strings are safe to log.
                 print(
                     f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
-                    "check the installed Jev client and OneCLI route; sending candidate to Claude",
+                    "check JEV_ENDPOINT and the installed Jev client; sending candidate to Claude",
                     file=sys.stderr,
                 )
                 choice, confidence = REVIEW_REQUIRED, 0

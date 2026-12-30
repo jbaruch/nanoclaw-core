@@ -14,7 +14,7 @@ For helper lookup, use the [installed skill root contract](references/installed-
 
 ## Step 1 — Read the precheck result
 
-The Jev classifier at api.typesafe.ai receives ordinary candidates and bounded context from the current chat. Overdue Main owner inputs, including typed replies and taps, bypass Jev and appear by ID in `data.owner_ids`.
+The host-configured Jev gateway receives ordinary candidates and bounded context from the current chat. Overdue Main owner inputs, including typed replies and taps, bypass Jev and appear by ID in `data.owner_ids`.
 
 For a cadence wake, use the supplied precheck data; do not repeat the precheck.
 For an explicit check, run:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.210 — 2026-12-30
+
+- Send check-unanswered candidates to the agent when the Jev gateway is unavailable.
+
 ## 0.1.209 — 2026-12-30
 
 - Refresh both Coding Policy publisher pins to 425b337.

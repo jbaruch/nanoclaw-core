@@ -1315,7 +1315,9 @@ def test_jev_failure_routes_to_claude_without_retry(checker, monkeypatch, capsys
     assert "private conversation" not in diagnostic
 
 
-@pytest.mark.parametrize("pin", ["absent", "regular", "missing", "relative", "symlink", "parent"])
+@pytest.mark.parametrize(
+    "pin", ["absent", "regular", "obsolete", "missing", "relative", "symlink", "parent"]
+)
 def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monkeypatch, pin):
     module, conn = checker
     home = tmp_path / "home"
@@ -1336,6 +1338,8 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
     pinned = tmp_path / "pinned.py"
     if pin == "regular":
         pinned.write_text(client("no_request"))
+    elif pin == "obsolete":
+        pinned.write_text("def ask(*args, **kwargs): raise AssertionError('unexpected request')\n")
     elif pin == "symlink":
         pinned.symlink_to(installed)
     elif pin == "parent":

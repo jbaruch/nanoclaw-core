@@ -63,7 +63,7 @@ verdict or an inconclusive verdict leaves the message eligible for review.
 It also reads the existing `reactions` table, initialized by `createSchema`,
 requiring `message_id`, `message_chat_jid`, and `reactor_jid`. A current-chat
 `bot@telegram` reaction excludes an ordinary candidate, as does a threaded bot reply.
-The Main owner notice uses a localized heading and lists the oldest reviewed, still-owed inputs that fit within
+The Main owner notice uses the owner's usual Main chat language for the heading and all explanations on scheduled checks, and the requester's language on explicit checks. It lists the oldest reviewed, still-owed inputs that fit within
 the script-owned bounds, with `+N` for additional reviewed, still-owed inputs. It uses the
 operator's current zone from the `current-tz` helper, then the host-provided container `TZ`. If neither is usable, it appends ` UTC`. Typed inputs show the full owner's words. Taps show the full button label and
 the original card's first line. The message or card links to the original
@@ -102,8 +102,7 @@ supersedes the precheck count.
 
 On first uncertainty, `unverified_refs` maps each input ID to its local time,
 linked to the original message or button card when available. The reviewer
-uses the original input’s language for scheduled checks, falling back to the
-usual language of Main when the text is unavailable or gives no language cue.
+uses the owner's usual Main chat language for these scheduled lines too.
 The existing deferred or uncertain value
 records that the renderer offered the line. A retry can still establish a reply
 owed or a settlement. The line carries no settlement fingerprint. The script

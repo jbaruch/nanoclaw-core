@@ -102,8 +102,7 @@ supersedes the precheck count.
 
 On first uncertainty, `unverified_refs` maps each input ID to its local time,
 linked to the original message or button card when available. The reviewer
-uses the original input’s language for scheduled checks, falling back to the
-usual language of Main when the text is unavailable or gives no language cue.
+uses the owner's usual Main chat language for these scheduled lines too.
 The existing deferred or uncertain value
 records that the renderer offered the line. A retry can still establish a reply
 owed or a settlement. The line carries no settlement fingerprint. The script

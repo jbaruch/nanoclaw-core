@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.209 — 2026-12-30
+
+- Refresh both Coding Policy publisher pins to 425b337.
+
 ## 0.1.208 — 2026-12-30
 
 - ci(publish): gate publication on ACR skill lint

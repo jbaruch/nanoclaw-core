@@ -1,5 +1,9 @@
 # Core ACR changelog
 
+## 0.1.208 — 2026-12-30
+
+- ci(publish): gate publication on ACR skill lint
+
 ## 0.1.206 — 2026-12-29
 
 - Refresh both Coding Policy publisher pins to v0.10.144. Match its ACR source pin.

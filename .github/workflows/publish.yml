@@ -25,7 +25,7 @@ jobs:
     permissions:
       id-token: write
       contents: write
-    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@a3783acd47ab07fd63ca6df3a5e740bd7195a769 # main
+    uses: jbaruch/coding-policy/.github/workflows/publish-plugin.yml@82f84e16ffed444d026cc67e9c2ba3276e17da56 # main
     secrets:
       TESSL_TOKEN: ${{ secrets.TESSL_TOKEN }}
     with:
@@ -47,7 +47,7 @@ jobs:
         with:
           repository: jbaruch/agentic-context-registry
           # On each Coding Policy publisher update, review and match its ACR source pin.
-          ref: 7ddd0254d2cb9a1e1a3c0558a7409f677e9d7ef4
+          ref: af24b8f911362621aa00851937dfc63ae9bfe370
           path: .test-dependencies/acr
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -57,7 +57,7 @@ jobs:
       - name: Build pinned ACR publisher
         working-directory: .test-dependencies/acr
         run: go build -o "$RUNNER_TEMP/acr" ./cmd/acr
-      - uses: jbaruch/coding-policy/.github/actions/publish-acr@a3783acd47ab07fd63ca6df3a5e740bd7195a769 # main
+      - uses: jbaruch/coding-policy/.github/actions/publish-acr@82f84e16ffed444d026cc67e9c2ba3276e17da56 # main
         env:
           GH_TOKEN: ${{ github.token }}
         with:

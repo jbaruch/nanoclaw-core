@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.206 — 2026-12-29
+
+- Refresh both Coding Policy publisher pins to v0.10.144. Match its ACR source pin.
+
 ## 0.1.205 — 2026-12-29
 
 - fix(check-unanswered): explain outstanding Main replies and flag each unverified message once

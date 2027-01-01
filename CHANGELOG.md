@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.210 — 2027-01-01
+
+- Ask the gateway for `jev` when checking unanswered messages and wake the agent on failure.
+
 ## 0.1.209 — 2026-12-30
 
 - Refresh both Coding Policy publisher pins to 425b337.

@@ -3,8 +3,8 @@
 
 The host supplies NANOCLAW_CHAT_JID, its native messages.db (filtered for
 untrusted groups), and a per-group /workspace/state mount. Never widen either
-scope. OneCLI supplies TypeSafe authentication through HTTPS_PROXY/the mounted
-CA; this script holds no key. No request retries or alternate classifiers.
+scope. The host supplies the Jev gateway in JEV_ENDPOINT.
+No request retries or alternate classifiers.
 
 """
 
@@ -28,8 +28,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
-MODEL = "jev-1.14.0"
-# Owner approval for question v4 and the pinned model:
+# Cut over v4 to this alias only after the foreman deploys nanoclaw#2174.
+# Gateway-managed upgrades preserve standing approval (coding-policy#997, #1004).
+# The gateway runbook owns the judge, serving/last-tested state and attribution:
+# https://github.com/jbaruch/nanoclaw/blob/729991d9ac944245531f2f6c6108fe23bd03a20d/ops/jev-gateway/UPGRADES.md
+MODEL = "jev"
+# Owner-approved v4 question, confidence floor, audit and decision routes:
 # https://github.com/jbaruch/nanoclaw-core/pull/167#issuecomment-7702412772
 # Choice.confidence must be >= 0.70 to allow silence. The approved "answered"
 # route is the v4 addressed_inline label, with a 5% audit sample sent to Claude.
@@ -473,11 +477,15 @@ def load_jev():
             break
         client = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(client)
+        if getattr(client, "ENDPOINT_ENV", None) != "JEV_ENDPOINT":
+            raise ImportError("Installed Jev client lacks JEV_ENDPOINT support")
         return client
     raise FileNotFoundError("No usable installed Jev client")
 
 
 def classify(state):
+    if not os.environ.get("JEV_ENDPOINT", "").strip():
+        raise ValueError("Jev classifier unavailable: JEV_ENDPOINT is missing")
     client = load_jev()
     try:
         answer = client.ask(state, {"drop": QUESTION}, model=MODEL, long_context=True)["drop"]
@@ -862,7 +870,7 @@ def check(conn, chat, now, seen):
                 # Neither provider bodies nor exception strings are safe to log.
                 print(
                     f"check-unanswered: Jev unavailable ({type(exc).__name__}); "
-                    "check the installed Jev client and OneCLI route; sending candidate to Claude",
+                    "check JEV_ENDPOINT and the installed Jev client; sending candidate to Claude",
                     file=sys.stderr,
                 )
                 choice, confidence = REVIEW_REQUIRED, 0

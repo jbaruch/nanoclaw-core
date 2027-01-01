@@ -157,15 +157,15 @@ message ID. If evidence construction raises `ValueError`, record the case
 for Claude review along with invalid or unavailable Jev answers. Replay
 itself never invokes Claude.
 
-Run the provider-owned `jev-replay.py` from coding-policy v0.10.96 or later.
+Run the provider-owned `jev-replay.py` from coding-policy v0.10.131 or later with the host-configured Jev gateway.
 Pass the two version JSON files via `--old` and `--new` and the paired
 recordings via `--cases`. It sends two live TypeSafe requests per case, one
 per version, transmitting the recorded evidence and consuming API calls.
 It makes no local state changes.
 
 ```bash
-python3 "${jev_skill_dir}/jev-replay.py" --old baseline.json --new proposed-unsampled.json --cases unsampled.jsonl
-python3 "${jev_skill_dir}/jev-replay.py" --old baseline.json --new proposed-sampled.json --cases sampled.jsonl
+JEV_ENDPOINT="${JEV_ENDPOINT:?Jev gateway required}" python3 "${jev_skill_dir}/jev-replay.py" --old baseline.json --new proposed-unsampled.json --cases unsampled.jsonl
+JEV_ENDPOINT="${JEV_ENDPOINT:?Jev gateway required}" python3 "${jev_skill_dir}/jev-replay.py" --old baseline.json --new proposed-sampled.json --cases sampled.jsonl
 ```
 
 The JSON report on stdout contains `cases`, `compared`, `flips` and

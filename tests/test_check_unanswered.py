@@ -26,6 +26,7 @@ def checker(tmp_path, monkeypatch):
     module = _load("check_unanswered", "skills/check-unanswered/scripts/check-unanswered.py")
     monkeypatch.delenv("NANOCLAW_IS_MAIN", raising=False)
     monkeypatch.delenv("NANOCLAW_OWNER_SENDER_ID", raising=False)
+    monkeypatch.setenv("JEV_ENDPOINT", "http://gateway.invalid/v1/systemone")
     monkeypatch.setenv("JEV_CLIENT_PATH", str(tmp_path / "no-live-client"))
     monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 0.0))
     db = tmp_path / "messages.db"
@@ -1283,7 +1284,30 @@ def test_jev_asks_one_fixed_choice_with_untrusted_text_only_in_state(checker, mo
         "unanswered",
         "cant_tell",
     }
-    assert ask.call_args.kwargs == {"model": "jev-1.14.0", "long_context": True}
+    assert ask.call_args.kwargs == {"model": "jev", "long_context": True}
+
+
+def test_missing_gateway_wakes_claude_without_a_request(checker, monkeypatch, capsys):
+    module, conn = checker
+    monkeypatch.delenv("JEV_ENDPOINT")
+    ask = jev_client(monkeypatch, module)
+    message(conn)
+    payload, seen = module.check(conn, CHAT, NOW, {})
+    assert payload["wake_agent"]
+    assert seen == {"ask": "review_required"}
+    ask.assert_not_called()
+    assert "JEV_ENDPOINT" in capsys.readouterr().err
+
+
+def test_unknown_gateway_alias_wakes_agent_without_guessing(checker, monkeypatch, capsys):
+    module, conn = checker
+    message(conn)
+    ask = jev_client(monkeypatch, module, failure=JevUnavailable("unknown model: jev"))
+    payload, seen = module.check(conn, CHAT, NOW, {})
+    ask.assert_called_once()
+    assert ask.call_args.kwargs["model"] == "jev"
+    assert payload["wake_agent"] and seen == {"ask": "review_required"}
+    assert "Jev unavailable" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("failure", [JevUnavailable, ValueError])
@@ -1302,7 +1326,9 @@ def test_jev_failure_routes_to_claude_without_retry(checker, monkeypatch, capsys
     assert "private conversation" not in diagnostic
 
 
-@pytest.mark.parametrize("pin", ["absent", "regular", "missing", "relative", "symlink", "parent"])
+@pytest.mark.parametrize(
+    "pin", ["absent", "regular", "obsolete", "missing", "relative", "symlink", "parent"]
+)
 def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monkeypatch, pin):
     module, conn = checker
     home = tmp_path / "home"
@@ -1311,6 +1337,7 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
 
     def client(choice):
         return (
+            "ENDPOINT_ENV = 'JEV_ENDPOINT'\n"
             "class JevUnavailable(Exception): pass\n"
             "def ask(*args, **kwargs):\n"
             f"    return {{'drop': {{'choice': {choice!r}, 'confidence': 0.9}}}}\n"
@@ -1322,6 +1349,8 @@ def test_jev_lookup_uses_installed_home_or_exclusive_pin(checker, tmp_path, monk
     pinned = tmp_path / "pinned.py"
     if pin == "regular":
         pinned.write_text(client("no_request"))
+    elif pin == "obsolete":
+        pinned.write_text("def ask(*args, **kwargs): raise AssertionError('unexpected request')\n")
     elif pin == "symlink":
         pinned.symlink_to(installed)
     elif pin == "parent":

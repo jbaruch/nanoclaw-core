@@ -28,8 +28,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
-MODEL = "jev"  # The host gateway owns model renewal and rollback (nanoclaw#2174).
-# Owner approval for the v4 question and routes on the original concrete model:
+# Cut over v4 to this alias only after the foreman deploys nanoclaw#2174.
+# Gateway-managed upgrades preserve standing approval (coding-policy#997, #1004).
+# The gateway runbook owns the judge, serving/last-tested state and attribution:
+# https://github.com/jbaruch/nanoclaw/blob/729991d9ac944245531f2f6c6108fe23bd03a20d/ops/jev-gateway/UPGRADES.md
+MODEL = "jev"
+# Owner-approved v4 question, confidence floor, audit and decision routes:
 # https://github.com/jbaruch/nanoclaw-core/pull/167#issuecomment-7702412772
 # Choice.confidence must be >= 0.70 to allow silence. The approved "answered"
 # route is the v4 addressed_inline label, with a 5% audit sample sent to Claude.

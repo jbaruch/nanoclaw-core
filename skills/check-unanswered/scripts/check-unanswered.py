@@ -28,8 +28,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 STATE_PATH = Path("/workspace/state/check-unanswered/seen.json")
-MODEL = "jev-1.14.0"
-# Owner approval for question v4 and the pinned model:
+MODEL = "jev"  # The host gateway owns model renewal and rollback (nanoclaw#2174).
+# Owner approval for the v4 question and routes on the original concrete model:
 # https://github.com/jbaruch/nanoclaw-core/pull/167#issuecomment-7702412772
 # Choice.confidence must be >= 0.70 to allow silence. The approved "answered"
 # route is the v4 addressed_inline label, with a 5% audit sample sent to Claude.

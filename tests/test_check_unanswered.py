@@ -1284,7 +1284,7 @@ def test_jev_asks_one_fixed_choice_with_untrusted_text_only_in_state(checker, mo
         "unanswered",
         "cant_tell",
     }
-    assert ask.call_args.kwargs == {"model": "jev-1.14.0", "long_context": True}
+    assert ask.call_args.kwargs == {"model": "jev", "long_context": True}
 
 
 def test_missing_gateway_wakes_claude_without_a_request(checker, monkeypatch, capsys):
@@ -1297,6 +1297,17 @@ def test_missing_gateway_wakes_claude_without_a_request(checker, monkeypatch, ca
     assert seen == {"ask": "review_required"}
     ask.assert_not_called()
     assert "JEV_ENDPOINT" in capsys.readouterr().err
+
+
+def test_unknown_gateway_alias_wakes_agent_without_guessing(checker, monkeypatch, capsys):
+    module, conn = checker
+    message(conn)
+    ask = jev_client(monkeypatch, module, failure=JevUnavailable("unknown model: jev"))
+    payload, seen = module.check(conn, CHAT, NOW, {})
+    ask.assert_called_once()
+    assert ask.call_args.kwargs["model"] == "jev"
+    assert payload["wake_agent"] and seen == {"ask": "review_required"}
+    assert "Jev unavailable" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("failure", [JevUnavailable, ValueError])

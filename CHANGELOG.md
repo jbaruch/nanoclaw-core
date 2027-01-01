@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.210 — 2026-12-30
+## 0.1.210 — 2027-01-01
 
-- Send check-unanswered candidates to the agent when the Jev gateway is unavailable.
+- Ask the gateway for `jev` when checking unanswered messages and wake the agent on failure.
 
 ## 0.1.209 — 2026-12-30
 
